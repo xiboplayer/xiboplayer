@@ -1047,11 +1047,17 @@ class PwaPlayer {
 
   /**
    * Setup download and cache event handlers.
-   * Handles FILES_RECEIVED, DOWNLOAD_REQUEST, PURGE_REQUEST, PURGE_ALL_REQUEST.
+   * Handles FILES_RECEIVED, FILES_RESTORED, DOWNLOAD_REQUEST, PURGE_REQUEST, PURGE_ALL_REQUEST.
    */
   private setupDownloadEventHandlers() {
     this.core.on(E.FILES_RECEIVED, (files: any[]) => {
+      this.rememberStoredNames(files);
       this.updateStatus(`Downloading ${files.length} files...`);
+    });
+
+    // Offline start: the CMS is unreachable, but the file list was cached earlier
+    this.core.on(E.FILES_RESTORED, (files: any[]) => {
+      this.rememberStoredNames(files);
     });
 
     this.core.on(E.DOWNLOAD_REQUEST, async (groupedFiles: any) => {
@@ -1568,6 +1574,19 @@ class PwaPlayer {
   }
 
   /**
+   * Remember fileId→saveAs from RequiredFiles data. Runs when the list arrives
+   * from the CMS and when it is restored from the offline cache, so stored media
+   * can be located whether or not a download is started.
+   */
+  private rememberStoredNames(files: any[]) {
+    for (const f of files) {
+      if (f.saveAs) {
+        this._fileIdToSaveAs.set(String(f.id), f.saveAs);
+      }
+    }
+  }
+
+  /**
    * Enqueue files for download — runs in main thread, no SW messaging.
    * Ported from MessageHandler.handleDownloadFiles() with direct callbacks.
    */
@@ -1579,12 +1598,6 @@ class PwaPlayer {
     /** Store key = URL path without leading / and query params */
     const storeKeyFrom = (f: any) => (f.path || '').split('?')[0].replace(/^\/+/, '') || `${f.type || 'media'}/${f.id}`;
 
-    // Build fileId→saveAs map from CMS RequiredFiles data
-    for (const f of files) {
-      if (f.saveAs) {
-        this._fileIdToSaveAs.set(String(f.id), f.saveAs);
-      }
-    }
     // Build lookup maps from flat CMS file list
     const xlfFiles = new Map();
     const resources: any[] = [];

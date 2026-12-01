@@ -1811,6 +1811,52 @@ describe('PlayerCore', () => {
       expect(scheduleSpy).toHaveBeenCalledWith(cachedSchedule);
     });
 
+    it('collectOffline should restore cached required files before preparing a layout', () => {
+      const files = [{ id: '55', type: 'media', saveAs: '55.mp4' }];
+      const order = [];
+      core.on('files-restored', (restored) => order.push(['files-restored', restored]));
+      core.on('layout-prepare-request', (layoutId) => order.push(['layout-prepare-request', layoutId]));
+
+      core._offlineCache = {
+        schedule: { default: '0', layouts: [] },
+        settings: null,
+        requiredFiles: { files, purge: [] }
+      };
+      mockSchedule.getCurrentLayouts.mockReturnValue(['500.xlf']);
+      mockSchedule._defaultQueue = [{ layoutId: '500.xlf', duration: 60 }];
+      mockSchedule._queuePosition = 0;
+
+      core.collectOffline();
+
+      expect(order).toEqual([
+        ['files-restored', files],
+        ['layout-prepare-request', 500]
+      ]);
+    });
+
+    it('collectOffline should accept a cached required files list stored as a plain array', () => {
+      const files = [{ id: '55', type: 'media', saveAs: '55.mp4' }];
+      const spy = createSpy();
+      core.on('files-restored', spy);
+
+      core._offlineCache = { schedule: { default: '0', layouts: [] }, settings: null, requiredFiles: files };
+
+      core.collectOffline();
+
+      expect(spy).toHaveBeenCalledWith(files);
+    });
+
+    it('collectOffline should not emit files-restored without cached required files', () => {
+      const spy = createSpy();
+      core.on('files-restored', spy);
+
+      core._offlineCache = { schedule: { default: '0', layouts: [] }, settings: null, requiredFiles: null };
+
+      core.collectOffline();
+
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('collectOffline should emit layout-prepare-request for first scheduled layout', () => {
       const spy = createSpy();
       core.on('layout-prepare-request', spy);
