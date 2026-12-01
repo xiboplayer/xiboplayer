@@ -314,6 +314,14 @@ export class PlayerCore extends EventEmitter {
       }
     }
 
+    // Restore the cached file list before any layout is prepared, so the platform
+    // layer can map file IDs to stored names (55 → 55.mp4) without the CMS
+    const cachedRequired = this._offlineCache.requiredFiles;
+    const cachedFiles = cachedRequired?.files || cachedRequired;
+    if (Array.isArray(cachedFiles)) {
+      this.emit(E.FILES_RESTORED, cachedFiles);
+    }
+
     // Load cached schedule and apply it
     const cachedSchedule = this._offlineCache.schedule;
     if (cachedSchedule) {
