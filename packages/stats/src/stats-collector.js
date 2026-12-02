@@ -9,8 +9,9 @@
  * @module @xiboplayer/stats/collector
  */
 
-import { createLogger, openIDB, queryByIndex, deleteByIds } from '@xiboplayer/utils';
+import { createLogger, openIDB, queryByIndex, deleteByIds, countByIndex, trimOldest } from '@xiboplayer/utils';
 import { formatDateTime, escapeXml } from './format-helpers.js';
+import { DEFAULT_MAX_STATS, TRIM_EVERY_WRITES, submissionBatchSize } from './storage-limits.js';
 
 const log = createLogger('@xiboplayer/stats');
 
@@ -43,11 +44,16 @@ const STATS_STORE = 'stats';
 export class StatsCollector {
   /**
    * @param {string} [cmsId] - Optional CMS ID for namespaced IndexedDB
+   * @param {Object} [options]
+   * @param {number} [options.maxEntries] - Maximum stored stat records; the
+   *   oldest are dropped beyond this (default: 100000)
    */
-  constructor(cmsId) {
+  constructor(cmsId, options = {}) {
     this.db = null;
     this._dbName = cmsId ? `${DB_BASE}-${cmsId}` : DB_BASE;
     this.inProgressStats = new Map(); // Track in-progress stats by key
+    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_STATS;
+    this._writesSinceTrim = 0;
   }
 
   /**
@@ -72,6 +78,10 @@ export class StatsCollector {
         indexKey: 'submitted',
       });
       log.info('Stats database initialized');
+
+      // Drop any backlog beyond the limit left by earlier runs (in the
+      // background, so a large backlog does not delay startup)
+      this.trim().catch(() => {});
     } catch (err) {
       log.error('Failed to open stats database:', err);
       throw err;
@@ -321,6 +331,37 @@ export class StatsCollector {
   }
 
   /**
+   * Delete the oldest stat records beyond `maxEntries`.
+   *
+   * @returns {Promise<number>} Number of deleted records
+   */
+  async trim() {
+    if (!this.db) return 0;
+    try {
+      const deleted = await trimOldest(this.db, STATS_STORE, this.maxEntries);
+      if (deleted > 0) {
+        log.warn(`Dropped ${deleted} oldest stat records (limit ${this.maxEntries})`);
+      }
+      return deleted;
+    } catch (error) {
+      log.error('Failed to trim stats:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Batch size for the next submission: 50, or 300 while 500 or more
+   * stats are waiting (backlog).
+   *
+   * @returns {Promise<number>}
+   */
+  async getSubmissionBatchSize() {
+    if (!this.db) return submissionBatchSize(0);
+    const pending = await countByIndex(this.db, STATS_STORE, 'submitted', IDBKeyRange.only(0));
+    return submissionBatchSize(pending);
+  }
+
+  /**
    * Get stats ready for submission to CMS
    *
    * Returns unsubmitted stats up to the specified limit.
@@ -466,6 +507,7 @@ export class StatsCollector {
       const request = store.add(stat);
 
       request.onsuccess = () => {
+        this._afterWrite();
         resolve(request.result);
       };
 
@@ -484,6 +526,18 @@ export class StatsCollector {
         }
       };
     });
+  }
+
+  /**
+   * Count the newly written records and trim the store every
+   * TRIM_EVERY_WRITES writes.
+   * @private
+   */
+  _afterWrite() {
+    if (++this._writesSinceTrim >= TRIM_EVERY_WRITES) {
+      this._writesSinceTrim = 0;
+      this.trim().catch(() => {});
+    }
   }
 
   /**

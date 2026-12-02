@@ -486,6 +486,9 @@ class PwaPlayer {
 
       // Initialize log reporter for CMS log submission (namespaced by CMS ID)
       this.logReporter = new LogReporter(cmsId);
+      // Store only what the CMS log level asks for. 'error' is the CMS
+      // default; the display profile value replaces it once settings arrive.
+      this.logReporter.setLevel('error');
       await this.logReporter.init();
       log.info(`Log reporter initialized${cmsId ? ` (CMS: ${cmsId})` : ''}`);
 
@@ -750,7 +753,10 @@ class PwaPlayer {
         log.info(`Collection interval changed to ${newInterval}s`);
       });
 
-      this.displaySettings.on('settings-applied', (_settings: any, changes: string[]) => {
+      this.displaySettings.on('settings-applied', (settings: any, changes: string[]) => {
+        if (settings?.logLevel) {
+          this.logReporter?.setLevel(settings.logLevel);
+        }
         if (changes.length > 0) {
           log.info('Settings updated from CMS:', changes.join(', '));
         }
@@ -2559,9 +2565,12 @@ class PwaPlayer {
     await this.submitCollectedData({
       name: 'stats',
       pendingFlag: '_pendingFollowerStats',
-      getItems: async () => aggregationLevel === 'Aggregate'
-        ? this.statsCollector.getAggregatedStatsForSubmission(50)
-        : this.statsCollector.getStatsForSubmission(50),
+      getItems: async () => {
+        const limit = await this.statsCollector.getSubmissionBatchSize();
+        return aggregationLevel === 'Aggregate'
+          ? this.statsCollector.getAggregatedStatsForSubmission(limit)
+          : this.statsCollector.getStatsForSubmission(limit);
+      },
       formatFn: formatStats,
       delegateFn: (xml) => this.syncManager.reportStats(xml),
       submitFn: (xml) => this.xmds.submitStats(xml),
@@ -2578,7 +2587,9 @@ class PwaPlayer {
     await this.submitCollectedData({
       name: 'logs',
       pendingFlag: '_pendingFollowerLogs',
-      getItems: () => this.logReporter.getLogsForSubmission(),
+      getItems: async () => this.logReporter.getLogsForSubmission(
+        await this.logReporter.getSubmissionBatchSize()
+      ),
       formatFn: formatLogs,
       delegateFn: (xml) => this.syncManager.reportLogs(xml),
       submitFn: (xml) => this.xmds.submitLog(xml),
