@@ -14,6 +14,7 @@ import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
+import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { SetupOverlay } from './setup-overlay.js';
 
@@ -535,6 +536,22 @@ class PwaPlayer {
       // Initialize display settings manager
       this.displaySettings = new DisplaySettings();
       log.info('Display settings manager initialized');
+
+      // Size and position of the player from the display profile
+      let appliedArea = '';
+      this.displaySettings.on('settings-applied', () => {
+        const container = document.getElementById('player-container');
+        if (!container) return;
+        const area = this.displaySettings.getPlayerArea();
+        applyPlayerArea(container, area);
+        const key = JSON.stringify(area);
+        if (key !== appliedArea) {
+          appliedArea = key;
+          log.info(area
+            ? `Player area: ${area.width || 'full'}x${area.height || 'full'} at ${area.left},${area.top}`
+            : 'Player area: full window');
+        }
+      });
 
       // Log version and environment information for debugging
       const buildDate = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '?';
