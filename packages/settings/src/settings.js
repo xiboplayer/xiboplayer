@@ -61,6 +61,10 @@ export class DisplaySettings extends EventEmitter {
       sizeX: 1920,
       sizeY: 1080,
 
+      // Player area from the display profile (sizeX/sizeY/offsetX/offsetY):
+      // size and position of the player. 0 = full window (CMS default).
+      playerArea: { width: 0, height: 0, left: 0, top: 0 },
+
       // Stats
       statsEnabled: false,
       aggregationLevel: 'Individual', // or 'Aggregate'
@@ -110,6 +114,12 @@ export class DisplaySettings extends EventEmitter {
     this.settings.displayName = settings.displayName || settings.DisplayName || this.settings.displayName;
     this.settings.sizeX = parseInt(settings.sizeX || settings.SizeX || this.settings.sizeX);
     this.settings.sizeY = parseInt(settings.sizeY || settings.SizeY || this.settings.sizeY);
+    this.settings.playerArea = {
+      width: this.parseInteger(settings.sizeX ?? settings.SizeX),
+      height: this.parseInteger(settings.sizeY ?? settings.SizeY),
+      left: this.parseInteger(settings.offsetX ?? settings.OffsetX),
+      top: this.parseInteger(settings.offsetY ?? settings.OffsetY),
+    };
 
     // Stats
     this.settings.statsEnabled = this.parseBoolean(settings.statsEnabled || settings.StatsEnabled);
@@ -200,6 +210,17 @@ export class DisplaySettings extends EventEmitter {
   }
 
   /**
+   * Parse integer setting
+   * @param {*} value - Raw value from CMS (string or number)
+   * @param {number} defaultValue - Default if not set or not a number
+   * @returns {number}
+   */
+  parseInteger(value, defaultValue = 0) {
+    const n = parseInt(value, 10);
+    return Number.isFinite(n) ? n : defaultValue;
+  }
+
+  /**
    * Get collection interval in seconds
    * @returns {number}
    */
@@ -224,6 +245,24 @@ export class DisplaySettings extends EventEmitter {
       width: this.settings.sizeX,
       height: this.settings.sizeY
     };
+  }
+
+  /**
+   * Get the player area from the display profile (sizeX, sizeY, offsetX,
+   * offsetY), with the rules of the .NET player: if width or height is set,
+   * the player uses that size at the given offset, and a width or height of
+   * 0 means the full window in that direction. Both 0 (the CMS default)
+   * means the full window.
+   *
+   * @returns {{ left: number, top: number, width: number, height: number } | null}
+   *   null for the full window
+   */
+  getPlayerArea() {
+    const { width, height, left, top } = this.settings.playerArea;
+    if (width <= 0 && height <= 0) {
+      return null;
+    }
+    return { left, top, width: Math.max(0, width), height: Math.max(0, height) };
   }
 
   /**
