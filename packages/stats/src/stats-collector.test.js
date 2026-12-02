@@ -691,3 +691,67 @@ describe('_splitAtHourBoundaries', () => {
     }
   });
 });
+
+describe('StatsCollector storage limits', () => {
+  let collector;
+
+  beforeEach(async () => {
+    collector = new StatsCollector('limits-test', { maxEntries: 20 });
+    await collector.init();
+    await collector.clearAllStats();
+  });
+
+  afterEach(async () => {
+    if (collector?.db) {
+      await collector.clearAllStats();
+      collector.db.close();
+    }
+  });
+
+  it('keeps only the newest maxEntries stats', async () => {
+    for (let i = 0; i < 30; i++) {
+      await collector.recordEvent(`tag ${i}`, 1, 2, 3);
+    }
+
+    const deleted = await collector.trim();
+
+    expect(deleted).toBe(10);
+    const stats = await collector.getAllStats();
+    expect(stats).toHaveLength(20);
+    expect(stats[0].tag).toBe('tag 10');
+    expect(stats[19].tag).toBe('tag 29');
+  });
+
+  it('trims automatically while recording', async () => {
+    for (let i = 0; i < 100; i++) {
+      await collector.recordEvent(`tag ${i}`, 1, 2, 3);
+    }
+
+    await vi.waitFor(async () => {
+      expect((await collector.getAllStats()).length).toBe(20);
+    });
+  });
+
+  it('defaults to a limit of 100000 stats', () => {
+    expect(new StatsCollector().maxEntries).toBe(100000);
+  });
+
+  it('uses a batch size of 50 normally and 300 with a backlog of 500 or more', async () => {
+    const c = new StatsCollector('batch-test');
+    await c.init();
+    await c.clearAllStats();
+
+    expect(await c.getSubmissionBatchSize()).toBe(50);
+
+    for (let i = 0; i < 500; i++) {
+      await c.recordEvent('touch', 1, 2, 3);
+    }
+    expect(await c.getSubmissionBatchSize()).toBe(300);
+
+    const batch = await c.getStatsForSubmission(await c.getSubmissionBatchSize());
+    expect(batch).toHaveLength(300);
+
+    await c.clearAllStats();
+    c.db.close();
+  });
+});

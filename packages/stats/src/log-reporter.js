@@ -9,8 +9,12 @@
  * @module @xiboplayer/stats/logger
  */
 
-import { createLogger, openIDB, queryByIndex, deleteByIds } from '@xiboplayer/utils';
+import {
+  createLogger, openIDB, queryByIndex, deleteByIds, countByIndex, trimOldest,
+  mapCmsLogLevel, LOG_LEVELS,
+} from '@xiboplayer/utils';
 import { formatDateTime, escapeXml } from './format-helpers.js';
+import { DEFAULT_MAX_LOGS, TRIM_EVERY_WRITES, submissionBatchSize } from './storage-limits.js';
 
 const log = createLogger('@xiboplayer/stats');
 
@@ -18,6 +22,19 @@ const log = createLogger('@xiboplayer/stats');
 const DB_BASE = 'xibo-player-logs';
 const DB_VERSION = 1;
 const LOGS_STORE = 'logs';
+
+/**
+ * Numeric threshold for a CMS log level ('trace', 'debug', 'info', 'error',
+ * 'off', ...). Entries below the threshold are not stored.
+ * @param {string} cmsLevel
+ * @returns {number}
+ */
+function levelThreshold(cmsLevel) {
+  const level = String(cmsLevel || '').toLowerCase();
+  if (level === 'off') return LOG_LEVELS.NONE;
+  if (level === 'trace') return LOG_LEVELS.DEBUG;
+  return LOG_LEVELS[mapCmsLogLevel(level)];
+}
 
 /**
  * Log reporter for CMS logging
@@ -42,11 +59,29 @@ const LOGS_STORE = 'logs';
 export class LogReporter {
   /**
    * @param {string} [cmsId] - Optional CMS ID for namespaced IndexedDB
+   * @param {Object} [options]
+   * @param {number} [options.maxEntries] - Maximum stored log records; the
+   *   oldest are dropped beyond this (default: 10000)
    */
-  constructor(cmsId) {
+  constructor(cmsId, options = {}) {
     this.db = null;
     this._dbName = cmsId ? `${DB_BASE}-${cmsId}` : DB_BASE;
     this._reportedFaults = new Map(); // code -> timestamp (deduplication)
+    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_LOGS;
+    this._threshold = LOG_LEVELS.DEBUG; // store everything until setLevel()
+    this._writesSinceTrim = 0;
+  }
+
+  /**
+   * Set the minimum level that is stored for submission, using the CMS
+   * display profile value ('trace', 'debug', 'info', 'error', 'off').
+   * Entries below it are dropped instead of stored. Player faults are
+   * always stored.
+   *
+   * @param {string} cmsLevel - CMS log level
+   */
+  setLevel(cmsLevel) {
+    this._threshold = levelThreshold(cmsLevel);
   }
 
   /**
@@ -71,6 +106,10 @@ export class LogReporter {
         indexKey: 'submitted',
       });
       log.info('Logs database initialized');
+
+      // Drop any backlog beyond the limit left by earlier runs (in the
+      // background, so a large backlog does not delay startup)
+      this.trim().catch(() => {});
     } catch (err) {
       log.error('Failed to open logs database:', err);
       throw err;
@@ -102,6 +141,11 @@ export class LogReporter {
       level = 'info';
     }
 
+    // Only store what the configured level asks for (faults always)
+    if (!extra?.alertType && LOG_LEVELS[mapCmsLogLevel(level)] < this._threshold) {
+      return;
+    }
+
     const logEntry = {
       level,
       message,
@@ -118,6 +162,7 @@ export class LogReporter {
 
     try {
       await this._saveLog(logEntry);
+      this._afterWrite();
       // NOTE: Do NOT call log.debug() here — it dispatches to sinks, which call
       // logReporter.log() again, creating an infinite async loop.
     } catch (error) {
@@ -257,6 +302,50 @@ export class LogReporter {
   /** @see deleteByIds in @xiboplayer/utils/idb */
   _deleteByIds(storeName, records) {
     return deleteByIds(this.db, storeName, records.map(r => r.id));
+  }
+
+  /**
+   * Count the newly written records and trim the store every
+   * TRIM_EVERY_WRITES writes.
+   * @private
+   */
+  _afterWrite() {
+    if (++this._writesSinceTrim >= TRIM_EVERY_WRITES) {
+      this._writesSinceTrim = 0;
+      this.trim().catch(() => {});
+    }
+  }
+
+  /**
+   * Delete the oldest log records beyond `maxEntries`.
+   *
+   * @returns {Promise<number>} Number of deleted records
+   */
+  async trim() {
+    if (!this.db) return 0;
+    try {
+      const deleted = await trimOldest(this.db, LOGS_STORE, this.maxEntries);
+      if (deleted > 0) {
+        // console, not the logger: logger output is fed back into this reporter
+        console.warn(`[LogReporter] Dropped ${deleted} oldest log records (limit ${this.maxEntries})`);
+      }
+      return deleted;
+    } catch (error) {
+      console.error('[LogReporter] Failed to trim logs:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Batch size for the next submission: 50, or 300 while 500 or more
+   * logs are waiting (backlog).
+   *
+   * @returns {Promise<number>}
+   */
+  async getSubmissionBatchSize() {
+    if (!this.db) return submissionBatchSize(0);
+    const pending = await countByIndex(this.db, LOGS_STORE, 'submitted', IDBKeyRange.only(0));
+    return submissionBatchSize(pending);
   }
 
   /**
