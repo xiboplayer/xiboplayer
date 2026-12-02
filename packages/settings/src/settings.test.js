@@ -480,3 +480,53 @@ describe('DisplaySettings', () => {
     });
   });
 });
+
+describe('DisplaySettings player area', () => {
+  let settings;
+
+  beforeEach(() => {
+    settings = new DisplaySettings();
+  });
+
+  it('is the full window by default', () => {
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('is the full window for the CMS default of 0', () => {
+    settings.applySettings({ sizeX: '0', sizeY: '0', offsetX: '0', offsetY: '0' });
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('is the full window when the profile has no size', () => {
+    settings.applySettings({ collectInterval: '300' });
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('returns size and offset from the profile', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '216', offsetX: '0', offsetY: '0' });
+    expect(settings.getPlayerArea()).toEqual({ left: 0, top: 0, width: 384, height: 216 });
+  });
+
+  it('accepts CamelCase keys and numbers', () => {
+    settings.applySettings({ SizeX: 576, SizeY: 432, OffsetX: 100, OffsetY: 50 });
+    expect(settings.getPlayerArea()).toEqual({ left: 100, top: 50, width: 576, height: 432 });
+  });
+
+  it('keeps a width or height of 0 as full window in that direction', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '0' });
+    expect(settings.getPlayerArea()).toEqual({ left: 0, top: 0, width: 384, height: 0 });
+  });
+
+  it('follows profile changes back to the full window', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '216' });
+    settings.applySettings({ sizeX: '0', sizeY: '0' });
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('does not change sizeX/sizeY', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '216' });
+    expect(settings.settings.sizeX).toBe(384);
+    expect(settings.settings.sizeY).toBe(216);
+    expect(new DisplaySettings().settings.sizeX).toBe(1920);
+  });
+});
