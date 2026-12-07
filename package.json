@@ -25,7 +25,8 @@
   "pnpm": {
     "overrides": {
       "source-map-js": "^1.2.2",
-      "body-parser": "^2.4.0"
+      "body-parser": "^2.4.0",
+      "qs": "^6.16.1"
     }
   },
   "author": "Pau Aliagas <linuxnow@gmail.com>",
