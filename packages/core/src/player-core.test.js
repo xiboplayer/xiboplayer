@@ -1866,6 +1866,23 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
+    it('collectOffline should apply the cached display settings on the first run', () => {
+      const cachedSettings = { collectInterval: '600', sizeX: '384', sizeY: '216' };
+      core._offlineCache = {
+        schedule: { default: '0', layouts: [] },
+        settings: { settings: cachedSettings },
+        requiredFiles: null,
+      };
+      core.displaySettings = {
+        applySettings: vi.fn(() => ({ changed: [] })),
+        getCollectInterval: () => 600,
+      };
+
+      core.collectOffline();
+
+      expect(core.displaySettings.applySettings).toHaveBeenCalledWith(cachedSettings);
+    });
+
     it('collectNow should clear CRC checksums and trigger collect', async () => {
       core._lastCheckRf = 'old-crc';
       core._lastCheckSchedule = 'old-sched';
