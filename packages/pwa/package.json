@@ -33,7 +33,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.0",
     "@types/node": "^26.6.5",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^8.3.6"
   },
   "author": "Pau Aliagas <linuxnow@gmail.com>",
