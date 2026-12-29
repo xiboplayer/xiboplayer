@@ -185,3 +185,35 @@ describe('an unexpected error', () => {
     expect(unhandled).not.toHaveBeenCalled();
   });
 });
+
+describe('a file with chunks missing', () => {
+  const ask = async (range) => {
+    const res = await realFetch(base + FILE, { headers: range ? { Range: range } : {}, signal: AbortSignal.timeout(3000) });
+    return [res.status, res.headers.get('content-range'), [...new Uint8Array(await res.arrayBuffer())]];
+  };
+  beforeEach(() => {
+    for (const i of [0, 1, 4]) store.putChunk(KEY, i, Buffer.alloc(2, i), { numChunks: 5, chunkSize: 2, size: 10 });
+  });
+
+  it('is served as far as it goes, and says how far', async () => {
+    expect(await ask('bytes=0-')).toEqual([206, 'bytes 0-3/10', [0, 0, 1, 1]]);
+    expect(await ask('bytes=3-9')).toEqual([206, 'bytes 3-3/10', [1]]);
+    expect(await ask('bytes=8-')).toEqual([206, 'bytes 8-9/10', [4, 4]]);
+  });
+
+  it('is not served from a missing chunk on, nor as a whole', async () => {
+    expect((await ask('bytes=4-5'))[0]).toBe(404);
+    expect((await ask())[0]).toBe(404);
+    for (const i of [2, 3]) store.putChunk(KEY, i, Buffer.alloc(2, i));
+    expect(await ask()).toEqual([200, null, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]]);
+  });
+
+  it('ends the connection when a chunk disappears meanwhile', async () => {
+    for (const i of [2, 3]) store.putChunk(KEY, i, Buffer.alloc(2, i));
+    const open = ContentStore.prototype.getChunkReadStream;
+    vi.spyOn(ContentStore.prototype, 'getChunkReadStream').mockImplementation(function (key, i, range) {
+      return i === 3 ? null : open.call(this, key, i, range);
+    });
+    await expectFailure();
+  });
+});

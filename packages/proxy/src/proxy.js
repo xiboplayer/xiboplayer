@@ -52,8 +52,13 @@ function parseRange(header, size) {
   return start < size ? { start, end } : false;
 }
 
-/** Start the answer with a stored file or a part of it. Returns the bytes to send, or null after refusing. */
-function startFileAnswer(req, res, size, contentType) {
+/**
+ * Start the answer with a stored file or a part of it.
+ * @param {(start: number) => number} [storedUntil] — for a file still being
+ *   downloaded: the last byte that is there without a gap from `start` on
+ * @returns {{ start: number, end: number }|null} the bytes to send, null after refusing
+ */
+function startFileAnswer(req, res, size, contentType, storedUntil = () => size - 1) {
   const range = parseRange(req.headers.range, size);
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -62,7 +67,14 @@ function startFileAnswer(req, res, size, contentType) {
     res.status(416).end();
     return null;
   }
-  const { start, end } = range || { start: 0, end: size - 1 };
+  const start = range ? range.start : 0;
+  const available = storedUntil(start);
+  // A part may be shorter than asked for, a whole file may not
+  if (range ? available < start : available < size - 1) {
+    res.status(404).end();
+    return null;
+  }
+  const end = range ? Math.min(range.end, available) : size - 1;
   res.status(range ? 206 : 200);
   res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Length', end - start + 1);
@@ -132,7 +144,12 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     return res.status(500).json({ error: 'Incomplete chunk metadata' });
   }
 
-  const part = startFileAnswer(req, res, totalSize, contentType);
+  const missing = new Set(store.missingChunks(key));
+  const part = startFileAnswer(req, res, totalSize, contentType, (from) => {
+    let chunk = Math.floor(from / chunkSize);
+    while (chunk < numChunks && !missing.has(chunk)) chunk++;
+    return Math.min(chunk * chunkSize, totalSize) - 1;
+  });
   if (!part) return;
   const { start, end } = part;
   const responseLen = end - start + 1;
@@ -171,9 +188,8 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     });
 
     if (!stream) {
-      // Chunk not available yet (progressive download)
-      if (!res.headersSent) res.status(404).end();
-      else res.end();
+      // Deleted since the answer started
+      res.destroy();
       return;
     }
 
@@ -193,8 +209,7 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     stream.on('error', (err) => {
       activeStream = null;
       logStore.error(`Chunk stream error: ${err.message}`);
-      if (!res.headersSent) res.status(500).end();
-      else res.end();
+      res.destroy();
     });
   };
 
