@@ -93,6 +93,27 @@ function openOfflineDb(cmsId) {
   return openIDB(dbName, OFFLINE_DB_VERSION, OFFLINE_STORE);
 }
 
+/**
+ * Read an HTTP command as the CMS builds it:
+ *   http|<url>|<content type>|{"method":"PUT","headers":"{\"X-Key\":\"k\"}","body":"..."}
+ * The options are optional, their headers are JSON text, and the body can contain "|".
+ * @param {string} commandString
+ * @returns {{ url: string, options: RequestInit }}
+ */
+function parseHttpCommand(commandString) {
+  const [, url, contentType, ...rest] = commandString.split('|');
+  const { method = 'POST', headers, body } = JSON.parse(rest.join('|') || '{}');
+  const extraHeaders = typeof headers === 'string' ? JSON.parse(headers || '{}') : headers;
+  const options = {
+    method: method.toUpperCase(),
+    headers: { 'Content-Type': contentType || 'application/json', ...extraHeaders },
+  };
+  if (body && !['GET', 'HEAD'].includes(options.method)) {
+    options.body = typeof body === 'string' ? body : JSON.stringify(body);
+  }
+  return { url, options };
+}
+
 export class PlayerCore extends EventEmitter {
   constructor(options) {
     super();
@@ -1523,17 +1544,13 @@ export class PlayerCore extends EventEmitter {
 
     // Only HTTP commands are possible in a browser
     if (commandString.startsWith('http|')) {
-      const parts = commandString.split('|');
-      const url = parts[1];
-      const contentType = parts[2] || 'application/json';
-
       try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': contentType },
-          signal: AbortSignal.timeout(10000),
-        });
-        const success = response.ok;
+        const { url, options } = parseHttpCommand(commandString);
+        const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) });
+        // The validation string is a regular expression for the output: here, the status
+        const success = command.validationString
+          ? new RegExp(command.validationString).test(String(response.status))
+          : response.ok;
         this._lastCommandSuccess = success;
         log.info(`HTTP command ${commandCode} result: ${response.status}`);
         this.emit(E.COMMAND_RESULT, { code: commandCode, success, status: response.status });

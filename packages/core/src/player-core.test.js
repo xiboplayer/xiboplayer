@@ -1292,6 +1292,54 @@ describe('PlayerCore', () => {
       });
     });
 
+    describe('HTTP command built in the CMS', () => {
+      // http|<url>|<content type>|<JSON with method, headers (as JSON text) and body>
+      const build = (url, contentType, options) => ({
+        X: { commandString: `http|${url}|${contentType}|${JSON.stringify(options)}`, validationString: '' },
+      });
+      const run = async (commands, status = 200) => {
+        const spy = createSpy();
+        core.on('command-result', spy);
+        global.fetch = vi.fn(async () => ({ ok: status < 400, status }));
+        await core.executeCommand('X', commands);
+        const [url, options] = global.fetch.mock.calls[0] || [];
+        return { url, options, result: spy.mock.calls[0][0] };
+      };
+
+      it('should use its method, headers and body', async () => {
+        const { url, options, result } = await run(build('http://relay.local/on?a=1', 'application/json',
+          { method: 'PUT', headers: '{"X-Key":"k"}', body: '{"text":"a|b"}' }));
+
+        expect(url).toBe('http://relay.local/on?a=1');
+        expect(options).toMatchObject({
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-Key': 'k' },
+          body: '{"text":"a|b"}',
+        });
+        expect(result).toEqual({ code: 'X', success: true, status: 200 });
+      });
+
+      it('should not send a body with GET', async () => {
+        const { options } = await run(build('http://relay.local/on', 'text/plain', { method: 'get', headers: '{}', body: '' }));
+        expect(options.method).toBe('GET');
+        expect(options.body).toBeUndefined();
+      });
+
+      it('should compare the status with the validation string', async () => {
+        const commands = build('http://relay.local/on', 'text/plain', { method: 'POST', headers: '{}', body: 'on' });
+        commands.X.validationString = '^20[1-4]$';
+        expect((await run(commands, 204)).result).toMatchObject({ success: true });
+        core.removeAllListeners('command-result');
+        expect((await run(commands, 200)).result).toMatchObject({ success: false, status: 200 });
+      });
+
+      it('should report options it cannot read, and send nothing', async () => {
+        const { url, result } = await run({ X: { commandString: 'http|http://relay.local/on|text/plain|{broken' } });
+        expect(url).toBeUndefined();
+        expect(result).toMatchObject({ code: 'X', success: false });
+      });
+    });
+
     it('should emit failure result when fetch throws', async () => {
       const spy = createSpy();
       core.on('command-result', spy);
