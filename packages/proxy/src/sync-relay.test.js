@@ -408,4 +408,32 @@ describe('SyncRelay', () => {
       for (const ws of [follower, lead]) ws.close();
     });
   });
+
+  describe('and web pages from elsewhere', () => {
+    const open = (url, origin) => new Promise((resolve) => {
+      const ws = new WebSocket(url, { headers: origin ? { Origin: origin } : {} });
+      ws.on('open', () => { ws.close(); resolve('open'); });
+      ws.on('error', () => resolve('refused'));
+    });
+
+    it('refuses them when there is no secret to ask for', async () => {
+      const relay = await createRelay();
+      server = relay.server;
+      for (const origin of ['https://other.example', 'http://localhost.other.example', 'null', 'file://', 'x']) {
+        expect(await open(relay.url, origin), origin).toBe('refused');
+      }
+      for (const origin of [undefined, 'http://localhost:8766', 'http://127.0.0.1:8765', 'http://[::1]:8765']) {
+        expect(await open(relay.url, origin), String(origin)).toBe('open');
+      }
+    });
+
+    it('lets followers of other kinds in when they have the secret', async () => {
+      const relay = await createRelay({ secret: 'k' });
+      server = relay.server;
+      // The Android player, and a player page served by the CMS
+      for (const origin of ['https://appassets.androidplatform.net', 'http://cms.example.com']) {
+        expect(await open(relay.url, origin)).toBe('open');
+      }
+    });
+  });
 });

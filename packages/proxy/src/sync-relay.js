@@ -26,6 +26,15 @@ const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 const log = createLogger('SyncRelay', 'INFO');
 
 /**
+ * Browsers name the page that connects. Followers run in a local player, whose
+ * page is on localhost, or are programs that send no Origin. Other kinds of
+ * player (Android, a page served by the CMS) prove themselves with the secret.
+ */
+function isLocalPage(origin) {
+  return !origin || /^http:\/\/(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/i.test(origin);
+}
+
+/**
  * Attach a WebSocket sync relay to an existing HTTP server.
  *
  * @param {import('http').Server} server — the HTTP server from Express
@@ -42,7 +51,7 @@ export function attachSyncRelay(server, { secret } = {}) {
   // Handle HTTP→WebSocket upgrade on /sync path only
   server.on('upgrade', (req, socket, head) => {
     // Not new URL(): it throws on addresses such as "//"
-    if (req.url.split('?')[0] === '/sync') {
+    if (req.url.split('?')[0] === '/sync' && (secret || isLocalPage(req.headers.origin))) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
