@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ContentStore } from './content-store.js';
 import fs from 'fs';
 import os from 'os';
@@ -183,6 +183,38 @@ describe('ContentStore', () => {
       await new Promise(r => handle.writeStream.end(r));
       handle.commit({ contentType: 'image/png', size: 10 });
       expect(store.isWriteLocked(key, null)).toBe(false);
+    });
+  });
+
+  describe('write lock', () => {
+    const key = 'player/api/v2/media/file/1.png';
+    const write = (handle, text) => new Promise((resolve) => { handle.writeStream.end(text, resolve); });
+
+    it('is released when the file cannot be put in place', async () => {
+      const handle = store.createTempWrite(key, null);
+      await write(handle, 'x');
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('I/O error'); });
+      expect(() => handle.commit({})).toThrow('I/O error');
+      rename.mockRestore();
+      expect(store.isWriteLocked(key)).toBe(false);
+
+      const next = store.createTempWrite(key, null);
+      await write(next, 'y');
+      next.commit({});
+      expect(fs.readFileSync(store.getPath(key), 'utf8')).toBe('y');
+    });
+
+    it('belongs to one writer: a late abort does not disturb the next one', async () => {
+      const first = store.createTempWrite(key, null);
+      await write(first, 'x');
+      first.abort();
+      const next = store.createTempWrite(key, null);
+      await write(next, 'y');
+      first.abort();
+      expect(store.isWriteLocked(key)).toBe(true);
+      next.commit({});
+      next.abort();
+      expect(fs.readFileSync(store.getPath(key), 'utf8')).toBe('y');
     });
   });
 });

@@ -321,34 +321,43 @@ export class ContentStore {
     // Prevent unhandled error crashes (caller attaches its own error handler)
     writeStream.on('error', () => {});
 
-    const releaseLock = () => { this._writeLocks.delete(finalPath); };
-
-    const commit = (metadata) => {
-      fs.renameSync(tmpPath, finalPath);
-      releaseLock();
-      if (chunkIndex != null) {
-        // Write/update chunk metadata
-        const metaPath = this._chunkMetaPath(key);
-        const existing = fs.existsSync(metaPath)
-          ? JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-          : {};
-        const merged = { ...existing, ...metadata, updatedAt: Date.now() };
-        if (!merged.createdAt) merged.createdAt = Date.now();
-        fs.writeFileSync(metaPath, JSON.stringify(merged));
-      } else {
-        const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
-        fs.writeFileSync(metaPath, JSON.stringify({
-          size: metadata.size || 0,
-          contentType: metadata.contentType || 'application/octet-stream',
-          md5: metadata.md5 || null,
-          createdAt: Date.now(),
-        }));
-      }
+    // Once finished, the path may already belong to the next writer
+    let finished = false;
+    const finish = () => {
+      finished = true;
+      this._writeLocks.delete(finalPath);
+    };
+    const abort = () => {
+      if (finished) return;
+      finish();
+      try { fs.unlinkSync(tmpPath); } catch {}
     };
 
-    const abort = () => {
-      releaseLock();
-      try { fs.unlinkSync(tmpPath); } catch {}
+    const commit = (metadata) => {
+      if (finished) throw new Error('Write was aborted');
+      try {
+        fs.renameSync(tmpPath, finalPath);
+        if (chunkIndex != null) {
+          // Write/update chunk metadata
+          const metaPath = this._chunkMetaPath(key);
+          const existing = fs.existsSync(metaPath)
+            ? JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+            : {};
+          const merged = { ...existing, ...metadata, updatedAt: Date.now() };
+          if (!merged.createdAt) merged.createdAt = Date.now();
+          fs.writeFileSync(metaPath, JSON.stringify(merged));
+        } else {
+          const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
+          fs.writeFileSync(metaPath, JSON.stringify({
+            size: metadata.size || 0,
+            contentType: metadata.contentType || 'application/octet-stream',
+            md5: metadata.md5 || null,
+            createdAt: Date.now(),
+          }));
+        }
+      } finally {
+        abort(); // releases the lock; the temp file is gone unless this failed
+      }
     };
 
     return { writeStream, commit, abort };
