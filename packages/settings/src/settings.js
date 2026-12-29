@@ -68,6 +68,7 @@ export class DisplaySettings extends EventEmitter {
       // Stats
       statsEnabled: false,
       aggregationLevel: 'Individual', // or 'Aggregate'
+      recordGeoLocation: false, // add the position to each proof of play
 
       // Logging
       logLevel: 'error', // 'error', 'audit', 'info', 'debug'
@@ -131,6 +132,7 @@ export class DisplaySettings extends EventEmitter {
     // Stats
     this.settings.statsEnabled = this.parseBoolean(settings.statsEnabled || settings.StatsEnabled);
     this.settings.aggregationLevel = settings.aggregationLevel || settings.AggregationLevel || this.settings.aggregationLevel;
+    this.settings.recordGeoLocation = this.parseBoolean(settings.isRecordGeoLocationOnProofOfPlay ?? settings.IsRecordGeoLocationOnProofOfPlay);
 
     // Logging
     this.settings.logLevel = settings.logLevel || settings.LogLevel || this.settings.logLevel;

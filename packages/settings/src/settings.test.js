@@ -650,4 +650,15 @@ describe('DisplaySettings CMS profile', () => {
       expect(settings.getSetting('notifyCurrentLayout')).toBe(true);
     });
   });
+
+  describe('location on proof of play', () => {
+    it('is off unless the CMS turns it on', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('recordGeoLocation')).toBe(false);
+      settings.applySettings({ isRecordGeoLocationOnProofOfPlay: '1' });
+      expect(settings.getSetting('recordGeoLocation')).toBe(true);
+      settings.applySettings({ IsRecordGeoLocationOnProofOfPlay: '0' });
+      expect(settings.getSetting('recordGeoLocation')).toBe(false);
+    });
+  });
 });

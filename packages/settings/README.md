@@ -88,6 +88,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `sizeX` / `sizeY` | number | 1920 / 1080 | Display resolution |
 | `statsEnabled` | boolean | false | Enable proof-of-play tracking |
 | `aggregationLevel` | string | 'Individual' | Stats mode: 'Individual' or 'Aggregate' |
+| `recordGeoLocation` | boolean | false | Add the position to each proof of play (`isRecordGeoLocationOnProofOfPlay`) |
 | `logLevel` | string | 'error' | Remote log level |
 | `xmrNetworkAddress` | string | null | XMR network address |
 | `xmrWebSocketAddress` | string | null | XMR WebSocket URL |

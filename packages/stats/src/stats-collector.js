@@ -89,6 +89,25 @@ export class StatsCollector {
   }
 
   /**
+   * Record where each layout and widget was played, as an engagement of its
+   * statistic, for displays that move.
+   * @param {(() => {latitude: number, longitude: number}|null)|null} provider -
+   *   Returns the current position, or null not to record it
+   */
+  setLocationProvider(provider) {
+    this._locationProvider = provider;
+  }
+
+  /** Current position as "latitude,longitude", or null if it is not known */
+  _position() {
+    const { latitude, longitude } = this._locationProvider?.() ?? {};
+    const position = [parseFloat(latitude), parseFloat(longitude)];
+    // 0,0 is what a CMS without a position sends
+    if (!position.every(Number.isFinite) || position.every(n => n === 0)) return null;
+    return position.join(',');
+  }
+
+  /**
    * Start tracking a layout
    *
    * Creates a new layout stat entry and tracks it as in-progress.
@@ -433,9 +452,19 @@ export class StatsCollector {
         if (statStart < group.start) group.start = statStart;
         if (statEnd > group.end) group.end = statEnd;
         group._rawIds.push(stat.id);
+        for (const { tag, duration, count } of stat.engagements ?? []) {
+          const same = group.engagements?.find(e => e.tag === tag);
+          if (same) {
+            same.duration += duration;
+            same.count += count;
+          } else {
+            group.engagements = [...group.engagements ?? [], { tag, duration, count }];
+          }
+        }
       } else {
         groups.set(key, {
           ...stat,
+          ...(stat.engagements && { engagements: stat.engagements.map(e => ({ ...e })) }),
           start: stat.start instanceof Date ? stat.start : new Date(stat.start),
           end: stat.end instanceof Date ? stat.end : new Date(stat.end || stat.start),
           count: stat.count || 1,
@@ -601,7 +630,9 @@ export class StatsCollector {
    */
   async _saveStatSplit(stat) {
     const parts = this._splitAtHourBoundaries(stat);
+    const position = this._position();
     for (const part of parts) {
+      if (position) part.engagements = [{ tag: `LOCATION:${position}`, duration: part.duration, count: 1 }];
       await this._saveStat(part);
     }
   }
@@ -710,6 +741,11 @@ export function formatStats(stats) {
     attrs.push(`count="${stat.count}"`);
     attrs.push(`duration="${stat.duration}"`);
 
+    if (stat.engagements?.length) {
+      const engagements = stat.engagements.map(e =>
+        `<engagement tag="${escapeXml(e.tag)}" duration="${e.duration}" count="${e.count}" />`);
+      return `  <stat ${attrs.join(' ')}><engagements>${engagements.join('')}</engagements></stat>`;
+    }
     return `  <stat ${attrs.join(' ')} />`;
   });
 

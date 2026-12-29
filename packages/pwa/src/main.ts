@@ -533,6 +533,8 @@ class PwaPlayer {
 
       // Initialize display settings manager
       this.displaySettings = new DisplaySettings();
+      this.statsCollector.setLocationProvider(() =>
+        this.displaySettings.getSetting('recordGeoLocation') ? scheduleManager.playerLocation : null);
       log.info('Display settings manager initialized');
 
       // Size and position of the player from the display profile
