@@ -161,6 +161,7 @@ export class PlayerCore extends EventEmitter {
 
     // Layout override state (for changeLayout/overlayLayout via XMR → revertToSchedule)
     this._layoutOverride = null; // { layoutId, type: 'change'|'overlay' }
+    this._autoRevertTimer = null;
     this._lastRequiredFiles = []; // Track files for MediaInventory
 
     // Scheduled commands tracking (avoid re-executing same command).
@@ -218,13 +219,14 @@ export class PlayerCore extends EventEmitter {
    * @param {string} label - Description for logging
    */
   _scheduleAutoRevert(id, duration, label) {
+    clearTimeout(this._autoRevertTimer); // of an earlier override
     if (duration > 0) {
-      setTimeout(() => {
+      this._autoRevertTimer = setTimeout(() => {
         if (this._layoutOverride?.layoutId === id) {
           log.info(`${label} duration expired (${duration}s), reverting to schedule`);
           this.revertToSchedule();
         }
-      }, duration * 1000);
+      }, Math.min(duration * 1000, 2 ** 31 - 1)); // longest timer: 24.8 days
     }
   }
 
@@ -1493,6 +1495,7 @@ export class PlayerCore extends EventEmitter {
     log.info('Reverting to scheduled content');
     const wasOverlay = this._layoutOverride?.type === 'overlay';
     this._layoutOverride = null;
+    clearTimeout(this._autoRevertTimer);
     if (wasOverlay) {
       // The layout underneath never stopped
       this.emit(E.REVERT_TO_SCHEDULE);
@@ -2047,6 +2050,7 @@ export class PlayerCore extends EventEmitter {
       this._timelineRecalcTimer = null;
     }
 
+    clearTimeout(this._autoRevertTimer);
     clearTimeout(this._commandTimer);
     this._commandTimer = null;
     for (const timer of this._criteriaTimers) clearTimeout(timer);

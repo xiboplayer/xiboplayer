@@ -1087,6 +1087,33 @@ describe('PlayerCore', () => {
       vi.clearAllTimers();
     });
 
+    it('should start its duration again when it is pushed again', async () => {
+      vi.useFakeTimers();
+      const revert = createSpy();
+      core.on('revert-to-schedule', revert);
+
+      await core.overlayLayout('555', { duration: 60 });
+      vi.advanceTimersByTime(50_000);
+      await core.overlayLayout('555', { duration: 60 });
+      vi.advanceTimersByTime(50_000);
+      expect(revert).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(11_000);
+      expect(revert).toHaveBeenCalledTimes(1);
+
+      // Same for a changed layout, also after a revert by hand
+      await core.changeLayout('555', { duration: 60 });
+      await core.revertToSchedule();
+      await core.changeLayout('555', { duration: 0 });
+      vi.advanceTimersByTime(3600_000);
+      expect(core.isLayoutOverridden()).toBe(true);
+
+      // Longer than a timer can hold (24.8 days)
+      await core.changeLayout('555', { duration: 30 * 86400 });
+      vi.advanceTimersByTime(1000);
+      expect(core.isLayoutOverridden()).toBe(true);
+      vi.useRealTimers();
+    });
+
     it('should overwrite previous layout override', async () => {
       await core.overlayLayout('100');
       expect(core._layoutOverride).toEqual({ layoutId: 100, type: 'overlay', duration: 0 });
