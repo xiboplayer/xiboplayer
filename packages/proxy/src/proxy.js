@@ -25,7 +25,7 @@ import { openStream, readText, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
-import { commandLabel, parseCommand } from './commands.js';
+import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 
@@ -33,14 +33,63 @@ import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 // the launcher and is changed by editing the file.
 const PLAYER_CONFIG_KEYS = ['cmsUrl', 'cmsKey', 'displayName', 'apiClientId', 'apiClientSecret', 'sync'];
 
+const HTTP_COMMAND_TIMEOUT_MS = 10000;
+const HTTP_COMMAND_ANSWER_LIMIT = 64 * 1024;
+
 const SKIP_HEADERS = ['transfer-encoding', 'connection', 'content-encoding', 'content-length'];
 
-/** Parse a Range header into { start, end } byte offsets. */
-function parseRange(rangeHeader, totalSize) {
-  const parts = rangeHeader.replace(/bytes=/, '').split('-');
-  const start = parseInt(parts[0], 10);
-  const end = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
+/**
+ * The part of a file that a Range header asks for.
+ * @returns {{ start: number, end: number }|null|false} null: the whole file (no
+ *   header, or one we do not understand), false: beyond the end of the file
+ */
+function parseRange(header, size) {
+  const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec((header || '').trim()) || [];
+  if (!first && !last) return null;
+  if (first && last && Number(last) < Number(first)) return null;
+  const start = first ? Number(first) : Math.max(size - Number(last), 0);
+  const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  return start < size ? { start, end } : false;
+}
+
+/**
+ * Start the answer with a stored file or a part of it.
+ * @param {(start: number) => number} [storedUntil] — for a file still being
+ *   downloaded: the last byte that is there without a gap from `start` on
+ * @returns {{ start: number, end: number }|null} the bytes to send, null after refusing
+ */
+function startFileAnswer(req, res, size, contentType, storedUntil = () => size - 1) {
+  const range = parseRange(req.headers.range, size);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (range === false) {
+    res.setHeader('Content-Range', `bytes */${size}`);
+    res.status(416).end();
+    return null;
+  }
+  const start = range ? range.start : 0;
+  const available = storedUntil(start);
+  // A part may be shorter than asked for, a whole file may not
+  if (range ? available < start : available < size - 1) {
+    res.status(404).end();
+    return null;
+  }
+  const end = range ? Math.min(range.end, available) : size - 1;
+  res.status(range ? 206 : 200);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Length', end - start + 1);
+  if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
   return { start, end };
+}
+
+/**
+ * What of a file the CMS has sent.
+ * @returns {{ start: number, end: number, total: number }|null} null: the whole file
+ */
+function sentPart(response) {
+  if (response.status !== 206) return null;
+  const [, start, end, total] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '') || [];
+  return { start: Number(start), end: Number(end), total: Number(total) };
 }
 
 /**
@@ -100,33 +149,22 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
   const totalSize = meta.size || 0;
   const chunkSize = meta.chunkSize;
   const numChunks = meta.numChunks;
-  const rangeHeader = req.headers.range;
 
   if (!totalSize || !chunkSize || !numChunks) {
     return res.status(500).json({ error: 'Incomplete chunk metadata' });
   }
 
-  let start = 0;
-  let end = totalSize - 1;
-  let isRange = false;
-
-  if (rangeHeader) {
-    ({ start, end } = parseRange(rangeHeader, totalSize));
-    isRange = true;
-  }
-
+  const missing = new Set(store.missingChunks(key));
+  const part = startFileAnswer(req, res, totalSize, contentType, (from) => {
+    let chunk = Math.floor(from / chunkSize);
+    while (chunk < numChunks && !missing.has(chunk)) chunk++;
+    return Math.min(chunk * chunkSize, totalSize) - 1;
+  });
+  if (!part) return;
+  const { start, end } = part;
   const responseLen = end - start + 1;
   const startChunk = Math.floor(start / chunkSize);
   const endChunk = Math.floor(end / chunkSize);
-
-  res.status(isRange ? 206 : 200);
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('Content-Length', responseLen);
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  if (isRange) {
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-  }
 
   // Stream chunks sequentially with backpressure handling.
   // Without backpressure, res.write() queues data in memory when the
@@ -160,9 +198,8 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     });
 
     if (!stream) {
-      // Chunk not available yet (progressive download)
-      if (!res.headersSent) res.status(404).end();
-      else res.end();
+      // Deleted since the answer started
+      res.destroy();
       return;
     }
 
@@ -182,8 +219,7 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     stream.on('error', (err) => {
       activeStream = null;
       logStore.error(`Chunk stream error: ${err.message}`);
-      if (!res.headersSent) res.status(500).end();
-      else res.end();
+      res.destroy();
     });
   };
 
@@ -385,6 +421,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (contentType) res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
       const responseText = await response.text();
+      if (configured) rememberHttpCommands(responseText);
       res.status(response.status).send(responseText);
       logProxy.info(`${response.status} (${responseText.length} bytes)`);
     } catch (error) {
@@ -453,6 +490,45 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     } catch (error) {
       logServer.error('[Shell] Failed:', label, error.signal || `exit code ${error.code}`);
       res.json({ success: false, reason: error.message });
+    }
+  });
+
+  // ─── HTTP commands ────────────────────────────────────────────────
+  // CMS commands of the form "http|address|type|options" go to devices, mostly
+  // on the local network, that a page cannot reach because of CORS. The page
+  // names the command; only those in the last registration answer of the CMS
+  // are sent, exactly as the CMS wrote them.
+  let httpCommands = new Set();
+  function rememberHttpCommands(answer) {
+    httpCommands = readHttpCommands(answer) ?? httpCommands;
+  }
+
+  app.post('/http-command', async (req, res) => {
+    const { commandString } = req.body || {};
+    const command = typeof commandString === 'string' ? normalizeCommand(commandString) : '';
+    if (!httpCommands.has(command)) {
+      logServer.warn('HTTP command refused: not one the CMS has sent');
+      return res.status(403).json({ error: 'Not a command from the CMS' });
+    }
+    let request;
+    try {
+      request = parseHttpCommand(command);
+    } catch (_) {
+      return res.status(400).json({ error: 'The command cannot be read' });
+    }
+    const { url, method, headers, body } = request;
+    headers.set(FORWARDED_HEADER, '1');
+    const label = `${method} ${url.origin}`; // the rest can hold keys
+    try {
+      const response = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(HTTP_COMMAND_TIMEOUT_MS) });
+      const start = await readStart(response, HTTP_COMMAND_ANSWER_LIMIT);
+      logServer.info(`HTTP command: ${label} → ${response.status}`);
+      res.json({ status: response.status, ...start });
+    } catch (err) {
+      const timedOut = err.name === 'TimeoutError' || err.name === 'AbortError';
+      const reason = timedOut ? 'timeout' : err.cause?.code || 'failed';
+      logServer.warn(`HTTP command: ${label} → ${reason}`);
+      res.status(timedOut ? 504 : 502).json({ error: `The device did not answer (${reason})` });
     }
   });
 
@@ -578,7 +654,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   //
   // Chunk metadata is passed via custom X-Store-* headers from DownloadTask:
   //   X-Store-Chunk-Index, X-Store-Num-Chunks, X-Store-Chunk-Size, X-Store-MD5
-  async function cacheThrough(req, res, storeKey, cmsPath, { ttl = Infinity } = {}) {
+  function cacheThrough(req, res, storeKey, cmsPath, options) {
+    serveOrFetch(req, res, storeKey, cmsPath, options).catch((err) => {
+      logFile.error(`Failed: ${storeKey} — ${err.message}`);
+      failTransfer(res, 'Internal error');
+    });
+  }
+
+  async function serveOrFetch(req, res, storeKey, cmsPath, { ttl = Infinity } = {}) {
     // 1. Store hit → serve from disk (with optional TTL check)
     if (store) {
       let info;
@@ -661,6 +744,20 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         return res.status(response.status).end();
       }
 
+      // A CMS that ignores Range sends the whole file, which is stored as such
+      const part = sentPart(response);
+      const isWhole = !part || (part.start === 0 && part.end === part.total - 1);
+      const askedChunk = req.headers['x-store-chunk-index'];
+      const chunkIndex = part && askedChunk !== undefined ? parseInt(askedChunk, 10) : undefined;
+      if (chunkIndex !== undefined) {
+        const asked = parseRange(req.headers.range, part.total);
+        if (part.start !== asked?.start || part.end !== asked?.end) {
+          logFile.warn(`CMS sent another part of ${storeKey} than chunk ${chunkIndex}: ${response.headers.get('content-range')}`);
+          response.body?.cancel();
+          return res.status(502).json({ error: 'The CMS sent another part of the file' });
+        }
+      }
+
       // Forward response headers
       res.status(response.status);
       response.headers.forEach((value, key) => {
@@ -679,7 +776,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       // A whole file is replaced in one step when the new one is complete.
       if (store) {
         const old = store.has(storeKey);
-        const chunks = old.chunked || req.headers['x-store-chunk-index'] !== undefined;
+        const chunks = old.chunked || chunkIndex !== undefined;
         if (old.exists && chunks && isOtherVersion(req, storeKey, old)) store.delete(storeKey);
       }
 
@@ -688,22 +785,16 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       fetchStream.on('data', idle.touch);
       fetchStream.on('close', idle.stop);
 
-      if (store) {
+      if (store && (isWhole || chunkIndex !== undefined)) {
         // Read chunk metadata from custom headers (set by DownloadTask)
-        const chunkIndexStr = req.headers['x-store-chunk-index'];
-        const chunkIndex = chunkIndexStr !== undefined ? parseInt(chunkIndexStr) : undefined;
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
         const meta = { contentType, md5: req.headers['x-store-md5'] || null };
 
         if (chunkIndex !== undefined) {
           meta.chunked = true;
           if (req.headers['x-store-num-chunks']) meta.numChunks = parseInt(req.headers['x-store-num-chunks']);
-          if (req.headers['x-store-chunk-size']) meta.chunkSize = parseInt(req.headers['x-store-chunk-size']);
-          const contentRange = response.headers.get('content-range');
-          if (contentRange) {
-            const totalMatch = contentRange.match(/\/(\d+)/);
-            if (totalMatch) meta.size = parseInt(totalMatch[1]);
-          }
+          meta.chunkSize = chunkSize;
+          meta.size = part.total;
         }
 
         const writeHandle = store.createTempWrite(
@@ -759,8 +850,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
           fetchStream.on('end', () => {
             if (aborted) return;
-            writeStream.end(() => {
-              if (aborted) return;
+            writeStream.end((writeError) => {
+              if (aborted || writeError) return; // handled in 'error' above
               try {
                 if (chunkIndex === undefined) meta.size = bytesWritten;
                 if (hash) meta.md5 = hash.digest('hex');
@@ -783,13 +874,13 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           });
         }
       } else {
-        // No store — stream directly to client
+        // No store, or a part that is not a chunk — stream directly to client
         fetchStream.pipe(res);
         fetchStream.on('error', (err) => {
           logFile.error('Stream error:', err.message);
           failTransfer(res, 'Stream error');
         });
-        logFile.info(`${response.status} streaming (no store)`);
+        logFile.info(`${response.status} streaming (not stored)`);
       }
     } catch (error) {
       idle.stop();
@@ -847,53 +938,20 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const filePath = store.getPath(storeKey);
     if (!filePath) return res.status(404).end();
 
-    const fileSize = meta.size || fs.statSync(filePath).size;
-    const rangeHeader = req.headers.range;
-
-    if (rangeHeader) {
-      const { start, end } = parseRange(rangeHeader, fileSize);
-      const chunkLen = end - start + 1;
-
-      res.status(206);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Length', chunkLen);
-      res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-
-      const stream = store.getReadStream(storeKey, { start, end });
-      try {
-        pipeline(stream, res, (err) => {
-          if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-            logStore.error(`Stream error serving ${storeKey}: ${err.message}`);
-          }
-        });
-      } catch (err) {
-        if (err.code !== 'ERR_STREAM_UNABLE_TO_PIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-          logStore.error(`Pipe setup error for ${storeKey}: ${err.message}`);
+    const part = startFileAnswer(req, res, fs.statSync(filePath).size, contentType);
+    if (!part) return;
+    try {
+      // An empty file has no last byte to name
+      pipeline(store.getReadStream(storeKey, part.end >= part.start ? part : undefined), res, (err) => {
+        if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+          logStore.error(`Stream error serving ${storeKey}: ${err.message}`);
         }
-        // Client disconnected between guard and pipeline — silently drop.
+      });
+    } catch (err) {
+      if (err.code !== 'ERR_STREAM_UNABLE_TO_PIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+        logStore.error(`Pipe setup error for ${storeKey}: ${err.message}`);
       }
-    } else {
-      res.status(200);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Length', fileSize);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-
-      const stream = store.getReadStream(storeKey);
-      try {
-        pipeline(stream, res, (err) => {
-          if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-            logStore.error(`Stream error serving ${storeKey}: ${err.message}`);
-          }
-        });
-      } catch (err) {
-        if (err.code !== 'ERR_STREAM_UNABLE_TO_PIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-          logStore.error(`Pipe setup error for ${storeKey}: ${err.message}`);
-        }
-        // Client disconnected between guard and pipeline — silently drop.
-      }
+      // Client disconnected between guard and pipeline — silently drop.
     }
   }
 
@@ -1106,6 +1164,11 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (length && !response.headers.get('content-encoding')) res.setHeader('Content-Length', length);
 
       res.status(response.status);
+      if (req.method === 'POST' && req.path === `${PLAYER_API}/displays`) {
+        const text = await response.text();
+        rememberHttpCommands(text);
+        return res.send(text);
+      }
       if (response.body) {
         pipeline(Readable.fromWeb(response.body), res, (err) => {
           if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') logApi.error(`API answer broke off: ${logPath} — ${err.message}`);

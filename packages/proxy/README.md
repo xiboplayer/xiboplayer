@@ -74,7 +74,8 @@ Creates the app and starts listening. Returns `Promise<{ server, port }>`.
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `/xmds-proxy?cms=URL` | ALL | Proxies XMDS SOAP requests to `URL/xmds.php` |
+| `/xmds-proxy?cms=URL` | ALL | Proxies XMDS SOAP requests to `URL/xmds.php` (the configured CMS only) |
+| `/http-command` | POST | Sends an HTTP command of the CMS to a device: `{ commandString }` as received at registration; answers `{ status, body, truncated }` |
 | `/api/*` | ALL | Forward proxy to CMS REST API (injects JWT Bearer token) |
 | `/player/` | GET | Serves PWA index.html with config injection |
 

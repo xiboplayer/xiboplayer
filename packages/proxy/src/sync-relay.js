@@ -20,8 +20,19 @@ import { createLogger } from '@xiboplayer/utils';
 
 const PING_INTERVAL = 30000;
 const PONG_TIMEOUT = 10000;
+// Followers hand over up to 300 log or proof-of-play records in one message
+const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 
 const log = createLogger('SyncRelay', 'INFO');
+
+/**
+ * Browsers name the page that connects. Followers run in a local player, whose
+ * page is on localhost, or are programs that send no Origin. Other kinds of
+ * player (Android, a page served by the CMS) prove themselves with the secret.
+ */
+function isLocalPage(origin) {
+  return !origin || /^http:\/\/(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?$/i.test(origin);
+}
 
 /**
  * Attach a WebSocket sync relay to an existing HTTP server.
@@ -32,15 +43,15 @@ const log = createLogger('SyncRelay', 'INFO');
  * @returns {WebSocketServer} the wss instance (for testing / inspection)
  */
 export function attachSyncRelay(server, { secret } = {}) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
   // Group isolation: Map<groupName, Set<WebSocket>>
   const groups = new Map();
 
   // Handle HTTP→WebSocket upgrade on /sync path only
   server.on('upgrade', (req, socket, head) => {
-    const pathname = new URL(req.url, 'http://localhost').pathname;
-    if (pathname === '/sync') {
+    // Not new URL(): it throws on addresses such as "//"
+    if (req.url.split('?')[0] === '/sync' && (secret || isLocalPage(req.headers.origin))) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
@@ -56,6 +67,9 @@ export function attachSyncRelay(server, { secret } = {}) {
     ws.isAlive = true;
     ws.syncGroup = null; // Set when client sends 'join'
 
+    // A bad or oversized frame: ws closes the connection itself
+    ws.on('error', (err) => log.warn(`Client ${addr}: ${err.message}`));
+
     ws.on('pong', () => {
       ws.isAlive = true;
     });
@@ -67,6 +81,7 @@ export function attachSyncRelay(server, { secret } = {}) {
       } catch {
         return; // Ignore non-JSON
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
 
       // Handle join: client declares its sync group and optional topology
       if (parsed.type === 'join') {

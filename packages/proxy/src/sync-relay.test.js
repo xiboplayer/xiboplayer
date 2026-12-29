@@ -6,7 +6,7 @@
  * Tests the WebSocket sync relay with real HTTP server + WS connections.
  * Verifies group isolation: messages are scoped to the sender's sync group.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { WebSocket } from 'ws';
 import { attachSyncRelay } from './sync-relay.js';
@@ -359,6 +359,81 @@ describe('SyncRelay', () => {
       await tick();
       expect(received).toEqual([]);
       member.close();
+    });
+  });
+
+  it.each(['//', '///sync', 'http://[/sync', '*'])('refuses an upgrade for %s and goes on', async (target) => {
+    const relay = await createRelay();
+    server = relay.server;
+    // An error here would be thrown in the server's own event handler
+    const socket = { destroy: vi.fn() };
+    expect(() => server.emit('upgrade', { url: target, headers: {} }, socket, Buffer.alloc(0))).not.toThrow();
+    expect(socket.destroy).toHaveBeenCalled();
+    (await connect(relay.url)).close();
+  });
+
+  describe('with a broken client', () => {
+    // An error in the relay would end this process: vitest reports it as unhandled
+    it.each(['null', '7', '"text"', '[]', '[null]', '{"type":'])('ignores the message %s', async (text) => {
+      const relay = await createRelay();
+      server = relay.server;
+      const [bad, peer] = await Promise.all([connect(relay.url), connect(relay.url)]);
+      const received = collectMessages(peer, 1);
+      bad.send(text);
+      send(bad, { type: 'layout-change', layoutId: '1' });
+      expect(await received).toEqual([{ type: 'layout-change', layoutId: '1' }]);
+      for (const ws of [bad, peer]) ws.close();
+    });
+
+    it('drops a client that breaks the protocol or sends too much, and goes on', async () => {
+      const relay = await createRelay();
+      server = relay.server;
+      const closed = (ws) => new Promise((resolve) => { ws.on('error', () => {}); ws.on('close', resolve); });
+
+      const invalid = await connect(relay.url);
+      const invalidClosed = closed(invalid);
+      invalid._socket.write(Buffer.from([0xff, 0xff, 0xff, 0xff])); // not a WebSocket frame
+      await invalidClosed;
+
+      const large = await connect(relay.url);
+      const largeClosed = closed(large);
+      large.send(JSON.stringify({ type: 'x', text: 'x'.repeat(5 * 1024 * 1024) }));
+      expect(await largeClosed).toBe(1009);
+
+      // The largest real message: a follower handing over a backlog of 300 log entries
+      const [follower, lead] = await Promise.all([connect(relay.url), connect(relay.url)]);
+      const received = collectMessages(lead, 1);
+      send(follower, { type: 'logs-report', logsXml: 'x'.repeat(300 * 2000) });
+      expect((await received)[0].logsXml).toHaveLength(600_000);
+      for (const ws of [follower, lead]) ws.close();
+    });
+  });
+
+  describe('and web pages from elsewhere', () => {
+    const open = (url, origin) => new Promise((resolve) => {
+      const ws = new WebSocket(url, { headers: origin ? { Origin: origin } : {} });
+      ws.on('open', () => { ws.close(); resolve('open'); });
+      ws.on('error', () => resolve('refused'));
+    });
+
+    it('refuses them when there is no secret to ask for', async () => {
+      const relay = await createRelay();
+      server = relay.server;
+      for (const origin of ['https://other.example', 'http://localhost.other.example', 'null', 'file://', 'x']) {
+        expect(await open(relay.url, origin), origin).toBe('refused');
+      }
+      for (const origin of [undefined, 'http://localhost:8766', 'http://127.0.0.1:8765', 'http://[::1]:8765']) {
+        expect(await open(relay.url, origin), String(origin)).toBe('open');
+      }
+    });
+
+    it('lets followers of other kinds in when they have the secret', async () => {
+      const relay = await createRelay({ secret: 'k' });
+      server = relay.server;
+      // The Android player, and a player page served by the CMS
+      for (const origin of ['https://appassets.androidplatform.net', 'http://cms.example.com']) {
+        expect(await open(relay.url, origin)).toBe('open');
+      }
     });
   });
 });
