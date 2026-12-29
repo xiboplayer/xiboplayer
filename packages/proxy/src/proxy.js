@@ -515,6 +515,15 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     logIc.info('IC HTTP API routes registered');
   }
 
+  /** True when the store holds something else than the player is asking for. */
+  function isOtherVersion(req, storeKey, info) {
+    // Chunks of different sizes cannot be combined into one file
+    const chunkSize = parseInt(req.headers['x-store-chunk-size'], 10);
+    const storedSize = info.metadata?.chunkSize;
+    return !!(info.chunked && chunkSize && storedSize && chunkSize !== storedSize
+      && store.missingChunks(storeKey).length > 0);
+  }
+
   // ─── Cache-through helper ─────────────────────────────────────────
   // Serve from store on hit. On miss, fetch from CMS and tee-stream to
   // disk + client simultaneously — zero buffering.
@@ -610,6 +619,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       res.setHeader('Access-Control-Allow-Origin', '*');
 
       if (!response.body) { res.end(); return; }
+
+      // The CMS delivers: drop chunks that cannot be part of the new file
+      if (store) {
+        const old = store.has(storeKey);
+        if (old.exists && isOtherVersion(req, storeKey, old)) store.delete(storeKey);
+      }
 
       const fetchStream = Readable.fromWeb(response.body);
 
@@ -1055,7 +1070,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       const key = `${req.params.type}/${[req.params.splat].flat().join('/')}`;
       const info = store.has(key);
       res.setHeader('Access-Control-Allow-Origin', '*');
-      if (!info.exists) {
+      if (!info.exists || isOtherVersion(req, key, info)) {
         // 204 No Content — file not in store. Chromium doesn't log 204 as an
         // error (unlike 404), eliminating console noise during fresh downloads.
         return res.status(204).end();

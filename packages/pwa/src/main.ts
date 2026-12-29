@@ -1642,31 +1642,19 @@ class PwaPlayer {
 
       const storeKey = storeKeyFrom(file);
 
-      // Check if already stored on disk (200 = cached, 204 = not in store)
-      try {
-        const headResp = await fetch(`/store/${storeKey}`, { method: 'HEAD' });
-        if (headResp.status === 200) return false;
-      } catch (_) {}
+      // Check if already stored on disk
+      const stored = await store.downloadState(storeKey, { chunkSize: this._chunkConfig.chunkSize });
+      if (stored.complete) return false;
 
       // Check if already downloading (download manager keys are type/id, not URL paths)
       const dmKey = `${file.type}/${file.id}`;
       if (downloadManager.getTask(dmKey)) return false;
 
-      // Check for existing chunks — skip already-downloaded ones
-      try {
-        const mcResp = await fetch(`/store/missing-chunks/${storeKey}`);
-        if (mcResp.ok) {
-          const { missing, numChunks } = await mcResp.json();
-          if (numChunks > 0 && missing.length < numChunks) {
-            const existing = new Set<number>();
-            for (let i = 0; i < numChunks; i++) {
-              if (!missing.includes(i)) existing.add(i);
-            }
-            file.skipChunks = existing;
-            log.info(`Resuming ${storeKey}: ${existing.size}/${numChunks} chunks cached, ${missing.length} to download`);
-          }
-        }
-      } catch (_) {}
+      // Skip already-downloaded chunks
+      if (stored.chunks.size > 0) {
+        file.skipChunks = stored.chunks;
+        log.info(`Resuming ${storeKey}: ${stored.chunks.size} chunks cached`);
+      }
 
       const fileDownload = builder.addFile(file);
       if (fileDownload.state !== 'pending') return false;
