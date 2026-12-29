@@ -149,6 +149,13 @@ describe('the player page', () => {
     await settle();
     expect(exit).not.toHaveBeenCalled();
   });
+
+  it('downloads from the address the CMS gives, with the token for the CMS only', async () => {
+    const get = (n, url) => send('GET', `${API}/media/file/${n}.png`, { headers: { 'X-Cms-Download-Url': url } });
+    expect((await get(1, `http://localhost:${other.address().port}/cdn`)).text).toBe('from-other');
+    expect((await get(2, `${cmsUrl}/xmds.php?file=2`)).text).toBe('from-cms');
+    expect(otherSeen.map((r) => r.auth)).toEqual([undefined, `Bearer ${TOKEN}`]);
+  });
 });
 
 describe('streams', () => {

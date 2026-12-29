@@ -605,7 +605,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     const headers = { 'User-Agent': `XiboPlayer/${appVersion}` };
     headers[FORWARDED_HEADER] = '1';
-    if (_bearerToken) headers['Authorization'] = `Bearer ${_bearerToken}`;
+    // The CMS can name another server (a CDN): the token is not for that one
+    if (_bearerToken && httpOrigin(fullUrl) === httpOrigin(cmsUrl)) headers['Authorization'] = `Bearer ${_bearerToken}`;
     if (req.headers.range) {
       headers['Range'] = req.headers.range;
       logFile.info(`Range: ${req.headers.range}`);
