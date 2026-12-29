@@ -23,6 +23,17 @@ import { ContentStore } from './content-store.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
+import { isLocalPlayerRequest, requireLocalPlayer } from './local-access.js';
+
+// Routes that read or change the player itself: only its own page and the launcher.
+const CONTROL_ROUTES = [
+  '/config', '/quit', '/shell-command', '/auth-token', '/system/advertise-sync',
+  '/store/delete', '/store/mark-complete', '/store/unmark-complete',
+];
+
+// Settings the player page may save. Everything else in config.json belongs to
+// the launcher and is changed by editing the file.
+const PLAYER_CONFIG_KEYS = ['cmsUrl', 'cmsKey', 'displayName', 'apiClientId', 'apiClientSecret', 'sync'];
 
 const SKIP_HEADERS = ['transfer-encoding', 'connection', 'content-encoding', 'content-length'];
 
@@ -175,6 +186,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // Register cross-process log sink (e.g. Electron main → renderer DevTools)
   if (onLog) registerLogSink(onLog);
 
+  // Before CORS, so that a refused caller gets no cross-origin permission either
+  app.use(CONTROL_ROUTES, requireLocalPlayer);
+  app.put('/store/{*splat}', requireLocalPlayer);
+
   app.use(cors({
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
@@ -194,11 +209,19 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // ─── POST /config — write config.json and update in-memory config ────
   app.post('/config', (req, res) => {
     logConfig.info('POST /config received:', JSON.stringify(req.body));
-    const { cmsUrl } = req.body;
-    if (!cmsUrl && !req.body.sync) return res.status(400).json({ error: 'cmsUrl or sync is required' });
+    const updates = {};
+    const ignored = [];
+    for (const [key, value] of Object.entries(req.body || {})) {
+      if (PLAYER_CONFIG_KEYS.includes(key)) updates[key] = value;
+      else ignored.push(key);
+    }
+    if (ignored.length > 0) logConfig.warn('POST /config ignored keys:', ignored.join(', '));
 
-    // Update in-memory config — merge all POSTed fields (takes effect on next page load injection)
-    currentPwaConfig = { ...(currentPwaConfig || {}), ...req.body };
+    const { cmsUrl } = updates;
+    if (!cmsUrl && !updates.sync) return res.status(400).json({ error: 'cmsUrl or sync is required' });
+
+    // Update in-memory config — merge the accepted fields (takes effect on next page load injection)
+    currentPwaConfig = { ...(currentPwaConfig || {}), ...updates };
 
     // Reinitialize ContentStore if CMS URL changed (new CMS-namespaced directory)
     if (dataDir && cmsUrl) {
@@ -211,14 +234,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     logConfig.info('POST /config merged pwaConfig keys:', Object.keys(currentPwaConfig).join(', '));
 
-    // Write config.json — merge existing file + in-memory pwaConfig + POSTed fields.
+    // Write config.json — merge existing file + in-memory pwaConfig (POSTed fields included).
     // Using currentPwaConfig ensures keys that originated from shell defaults
     // (e.g. controls, logLevel) are persisted even if they were never in the file.
     if (configFilePath) {
       fs.mkdirSync(path.dirname(configFilePath), { recursive: true });
       let existing = {};
       try { existing = JSON.parse(fs.readFileSync(configFilePath, 'utf8')); } catch (_) {}
-      const merged = { ...existing, ...currentPwaConfig, ...req.body };
+      const merged = { ...existing, ...currentPwaConfig };
       fs.writeFileSync(configFilePath, JSON.stringify(merged, null, 2));
       logConfig.info(`Wrote config.json: ${configFilePath}`);
     }
@@ -1156,15 +1179,18 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
    * POST /config changes are picked up without restarting the server.
    */
   let _cachedIndexHtml = null;
-  function sendIndexHtml(res) {
+  function sendIndexHtml(req, res) {
     if (!_cachedIndexHtml) {
       const indexPath = path.join(pwaPath, 'index.html');
       _cachedIndexHtml = fs.readFileSync(indexPath, 'utf8');
     }
-    const cmsConfigScript = buildConfigScript();
+    // The configuration holds credentials: only the player's own page gets it
+    const cmsConfigScript = isLocalPlayerRequest(req) ? buildConfigScript() : '';
     if (!cmsConfigScript) {
       return res.type('html').send(_cachedIndexHtml);
     }
+    res.setHeader('Cache-Control', 'no-store');
+    res.removeHeader('Access-Control-Allow-Origin');
     // Insert before the first <script> tag, or before </head> if no scripts
     let injected;
     if (_cachedIndexHtml.includes('<script')) {
@@ -1177,8 +1203,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // Always serve index.html through sendIndexHtml so config injection
   // works dynamically (POST /config can enable it at runtime).
-  app.get('/player/', (req, res) => sendIndexHtml(res));
-  app.get('/player/index.html', (req, res) => sendIndexHtml(res));
+  app.get('/player/', (req, res) => sendIndexHtml(req, res));
+  app.get('/player/index.html', (req, res) => sendIndexHtml(req, res));
 
   // ─── Serve PWA static files ────────────────────────────────────────
   app.use('/player', express.static(pwaPath, {
@@ -1201,7 +1227,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const segments = req.params.splat;
     const last = segments[segments.length - 1] || '';
     if (path.extname(last)) return next();
-    sendIndexHtml(res);
+    sendIndexHtml(req, res);
   });
 
   return app;
