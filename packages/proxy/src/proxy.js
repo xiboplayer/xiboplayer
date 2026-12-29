@@ -315,6 +315,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // ─── XMDS SOAP Proxy ──────────────────────────────────────────────
   app.all('/xmds-proxy', async (req, res) => {
+    let xmdsUrl = '';
     try {
       const cmsUrl = req.query.cms;
       if (!cmsUrl) return res.status(400).json({ error: 'Missing cms parameter' });
@@ -322,7 +323,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       const queryParams = new URLSearchParams(req.query);
       queryParams.delete('cms');
       const queryString = queryParams.toString();
-      const xmdsUrl = `${cmsUrl}/xmds.php${queryString ? '?' + queryString : ''}`;
+      xmdsUrl = `${cmsUrl}/xmds.php${queryString ? '?' + queryString : ''}`;
 
       logProxy.info(`${req.method} ${redactUrl(xmdsUrl)}`);
 
