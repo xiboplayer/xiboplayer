@@ -61,6 +61,7 @@ export class PlayerCore {
   changeLayoutByCode(layoutCode: string): Promise<void>;
   overlayLayout(layoutId: number | string, options?: { duration?: number }): Promise<void>;
   revertToSchedule(): Promise<void>;
+  updateCriteria(updates: Array<{ metric: string; value: string; ttl: number }>): void;
   overlayPlayed(layoutId: number): void;
   requestLayoutChange(layoutId: number): Promise<void>;
 

@@ -230,7 +230,8 @@ export function parseScheduleResponse(xml) {
         priority: parseInt(actionEl.getAttribute('priority') || '0'),
         scheduleid: actionEl.getAttribute('scheduleid'),
         isGeoAware: actionEl.getAttribute('isGeoAware') === '1',
-        geoLocation: actionEl.getAttribute('geoLocation') || ''
+        geoLocation: actionEl.getAttribute('geoLocation') || '',
+        criteria: parseCriteria(actionEl)
       });
     }
   }
@@ -239,7 +240,8 @@ export function parseScheduleResponse(xml) {
   for (const cmdEl of doc.querySelectorAll('schedule > command')) {
     schedule.commands.push({
       code: cmdEl.getAttribute('code') || '',
-      date: cmdEl.getAttribute('date') || ''
+      date: cmdEl.getAttribute('date') || '',
+      criteria: parseCriteria(cmdEl)
     });
   }
 

@@ -153,7 +153,7 @@ schedule.setSchedule({
       id: 1,
       file: '1.xlf',
       criteria: [
-        { metric: 'weatherTemp', condition: 'greaterThan', value: '25', type: 'number' },
+        { metric: 'weather_temp_metric', condition: 'gt', value: '25', type: 'weather' },
       ],
     },
   ],

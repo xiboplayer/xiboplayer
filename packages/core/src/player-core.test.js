@@ -2274,6 +2274,44 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('Schedule criteria', () => {
+    it('should apply pushed values now, and again when they expire', async () => {
+      vi.useFakeTimers();
+      mockSchedule.setCriteriaValues = vi.fn();
+      const updates = [
+        { metric: 'emergency_alert_status', value: 'actual_alerts', ttl: 240 },
+        { metric: 'emergency_alert_category', value: 'Fire', ttl: 60 },
+      ];
+      const check = vi.spyOn(core, 'checkSchedule');
+
+      core.updateCriteria(updates);
+      expect(mockSchedule.setCriteriaValues).toHaveBeenCalledWith(updates);
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(61_000);
+      expect(check).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(181_000);
+      expect(check).toHaveBeenCalledTimes(3);
+      vi.useRealTimers();
+    });
+
+    it('should not run a scheduled command whose criteria are not met', async () => {
+      core._executedCommandsLoaded = true;
+      const spy = createSpy();
+      core.on('scheduled-command', spy);
+      const command = { code: 'reboot-if-snow', date: new Date(Date.now() - 1000).toISOString(), criteria: [{}] };
+      mockSchedule.getCommands = vi.fn(() => [command]);
+      mockSchedule.matchesCriteria = vi.fn(() => false);
+
+      await core._processScheduledCommands();
+      expect(spy).not.toHaveBeenCalled();
+
+      mockSchedule.matchesCriteria.mockReturnValue(true);
+      await core._processScheduledCommands();
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Weather', () => {
     beforeEach(() => {
       mockXmds.getWeather = vi.fn(() => Promise.resolve('{"temperature":20}'));
@@ -2284,6 +2322,12 @@ describe('PlayerCore', () => {
       mockXmds.schemaVersion = 5;
       await core.collect();
       expect(mockXmds.getWeather).not.toHaveBeenCalled();
+    });
+
+    it('should keep the last weather when the CMS answers with an error', async () => {
+      mockXmds.getWeather = vi.fn(async () => ({ error: 0, message: 'Display coordinates is not configured' }));
+      await core.collect();
+      expect(mockSchedule.setWeatherData).not.toHaveBeenCalled();
     });
 
     it('should call GetWeather from version 7 on', async () => {

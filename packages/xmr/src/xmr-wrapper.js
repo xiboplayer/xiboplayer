@@ -243,7 +243,12 @@ export class XmrWrapper {
     this.xmr.on('criteriaUpdate', async (data) => {
       log.info('Received criteriaUpdate command:', data);
       try {
-        await this.player.collect();
+        // The message carries the values: { criteriaUpdates: [{ metric, value, ttl }] }
+        if (data?.criteriaUpdates && this.player.updateCriteria) {
+          this.player.updateCriteria(data.criteriaUpdates);
+        } else {
+          await this.player.collect();
+        }
         log.debug('criteriaUpdate completed successfully');
       } catch (error) {
         log.error('criteriaUpdate failed:', error);

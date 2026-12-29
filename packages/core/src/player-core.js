@@ -147,6 +147,7 @@ export class PlayerCore extends EventEmitter {
     this._executedCommands = new Set();
     this._executedCommandsLoaded = false;
     this._commandTimer = null;
+    this._criteriaTimers = new Set();
 
     // Display commands from RegisterDisplay (used by XMR commandAction)
     this.displayCommands = null;
@@ -1379,6 +1380,25 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Use metric values pushed by the CMS (called by XMR wrapper), such as an
+   * emergency alert, and evaluate the schedule again now and when they expire.
+   * @param {Array<{metric: string, value: string, ttl: number}>} updates - ttl in seconds
+   */
+  updateCriteria(updates) {
+    if (!this.schedule?.setCriteriaValues) return;
+    this.schedule.setCriteriaValues(updates);
+    this.checkSchedule();
+    for (const ttl of new Set(updates.map(u => Number(u.ttl) || 0))) {
+      if (ttl <= 0) continue;
+      const timer = setTimeout(() => {
+        this._criteriaTimers.delete(timer);
+        this.checkSchedule();
+      }, Math.min(ttl * 1000 + 500, 2 ** 31 - 1));
+      this._criteriaTimers.add(timer);
+    }
+  }
+
+  /**
    * Capture screenshot (called by XMR wrapper)
    * Emits event for platform layer to handle
    */
@@ -1737,6 +1757,8 @@ export class PlayerCore extends EventEmitter {
         nextTime = Math.min(nextTime, commandTime);
       } else if (now - commandTime > MAX_COMMAND_DELAY_MS) {
         log.info(`Skipping scheduled command ${command.code}: too late (scheduled: ${command.date})`);
+      } else if (this.schedule.matchesCriteria?.(command) === false) {
+        log.info(`Scheduled command ${command.code} not run: its criteria are not met`);
       } else {
         this._executedCommands.add(commandKey);
         due.push({ command, commandKey });
@@ -1794,6 +1816,7 @@ export class PlayerCore extends EventEmitter {
     try {
       const weatherJson = await this.xmds.getWeather();
       const weatherData = typeof weatherJson === 'string' ? JSON.parse(weatherJson) : weatherJson;
+      if (weatherData?.error !== undefined) throw new Error(weatherData.message);
       this.schedule.setWeatherData(weatherData);
       log.info('Weather data updated:', Object.keys(weatherData).join(', '));
     } catch (e) {
@@ -2009,6 +2032,8 @@ export class PlayerCore extends EventEmitter {
 
     clearTimeout(this._commandTimer);
     this._commandTimer = null;
+    for (const timer of this._criteriaTimers) clearTimeout(timer);
+    this._criteriaTimers.clear();
 
     if (this.xmr) {
       this.xmr.stop();
