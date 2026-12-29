@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'http';
 import os from 'os';
+import { registerLogSink } from '@xiboplayer/utils';
 import { advertiseSyncService } from './discovery.js';
 import { startServer } from './proxy.js';
 
@@ -12,6 +13,7 @@ vi.mock('./discovery.js', () => ({ getLanIp: vi.fn(), discoverSyncLead: vi.fn(),
 
 const TLS = 'NODE_TLS_REJECT_UNAUTHORIZED';
 let savedTls, log, server;
+registerLogSink((entry) => log.push(entry));
 
 beforeEach(() => {
   savedTls = process.env[TLS];
@@ -28,7 +30,7 @@ afterEach(() => {
 });
 const start = async (options) => {
   const result = await startServer({
-    port: 0, pwaPath: os.tmpdir(), isLead: true, syncGroupId: 7, onLog: (entry) => log.push(entry), ...options,
+    port: 0, pwaPath: os.tmpdir(), isLead: true, syncGroupId: 7, ...options,
   });
   server = result.server;
 };
@@ -54,5 +56,17 @@ describe('startServer', () => {
     } finally {
       other.close();
     }
+  });
+
+  it('says once that certificates are not checked', async () => {
+    await start();
+    expect(process.env[TLS]).toBe('0');
+    expect(messages('warning').filter((m) => m.includes('certificates'))).toHaveLength(1);
+  });
+
+  it('does not say so when they are checked', async () => {
+    await start({ relaxSslCerts: false });
+    expect(process.env[TLS]).toBeUndefined();
+    expect(messages('warning')).toEqual([]);
   });
 });

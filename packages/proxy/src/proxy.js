@@ -1304,6 +1304,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false, relaxSslCerts = true, syncSecret, syncGroupId, isLead, displayId } = {}) {
   if (relaxSslCerts) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   const app = createProxyApp({ pwaPath, appVersion, pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands });
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    logServer.warn('CMS certificates are NOT checked: a self-signed or invalid certificate is accepted (relaxSslCerts)');
+  }
 
   return new Promise((resolve, reject) => {
     const server = app.listen(port, listenAddress, (err) => {
