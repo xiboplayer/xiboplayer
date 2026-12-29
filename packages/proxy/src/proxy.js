@@ -1101,7 +1101,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
       res.status(response.status);
       if (response.body) {
-        Readable.fromWeb(response.body).pipe(res);
+        pipeline(Readable.fromWeb(response.body), res, (err) => {
+          if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') logApi.error(`API answer broke off: ${logPath} — ${err.message}`);
+        });
       } else {
         res.end();
       }

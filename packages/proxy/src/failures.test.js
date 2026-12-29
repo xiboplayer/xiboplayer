@@ -4,10 +4,12 @@
 //
 // Slow, broken and full: what the local server does when a transfer goes wrong.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { ContentStore } from './content-store.js';
 import { createProxyApp } from './proxy.js';
 
@@ -62,5 +64,33 @@ describe('slow downloads', () => {
     answer = (_req, res) => { res.writeHead(200, { 'Content-Length': 10 }); res.write('x'); };
     await expectFailure();
     expect(store.has(KEY).exists).toBe(false);
+  });
+});
+
+describe('an API answer that breaks off', () => {
+  it('fails that request and leaves the server running', async () => {
+    answer = (req, res) => {
+      if (req.url.endsWith('/ok')) return res.end('ok');
+      res.writeHead(200, { 'Content-Length': 1000 });
+      res.write('x');
+      setTimeout(() => res.destroy(), 50);
+    };
+    // A process of its own: the failure used to end it
+    const script = `import { createProxyApp } from ${JSON.stringify(path.join(path.dirname(fileURLToPath(import.meta.url)), 'proxy.js'))};
+      const app = createProxyApp({ pwaPath: '.', pwaConfig: { cmsUrl: ${JSON.stringify(`http://localhost:${cms.address().port}`)} } });
+      const s = app.listen(0, 'localhost', () => console.log('PORT=' + s.address().port));`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script]);
+    try {
+      base = await new Promise((resolve, reject) => {
+        let out = '';
+        child.stdout.on('data', (d) => { out += d; const m = out.match(/PORT=(\d+)/); if (m) resolve(`http://localhost:${m[1]}`); });
+        child.on('exit', () => reject(new Error('did not start')));
+      });
+      await expectFailure('/api/broken');
+      expect((await get('/api/ok')).body).toBe('ok');
+      expect(child.exitCode).toBeNull();
+    } finally {
+      child.kill();
+    }
   });
 });
