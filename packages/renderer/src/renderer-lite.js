@@ -1932,6 +1932,7 @@ export class RendererLite {
       height: regionConfig.height * sf,
       complete: false,
       isDrawer: regionConfig.isDrawer || false,
+      isCanvas: regionConfig.isCanvas || false,
       widgetElements: new Map(),
       ...stateProps,
     };
@@ -1945,10 +1946,7 @@ export class RendererLite {
     const region = this._createRegionEntry(
       regionConfig,
       `region_${regionConfig.id}`,
-      this.container,
-      {
-        isCanvas: regionConfig.isCanvas || false,
-      }
+      this.container
     );
 
     // Filter expired widgets (fromDt/toDt time-gating within XLF)
@@ -4241,7 +4239,6 @@ export class RendererLite {
           overlayDiv,
           {
             className: 'renderer-lite-region overlay-region',
-            isCanvas: regionConfig.isCanvas || false,
           }
         );
         overlayRegions.set(regionConfig.id, region);

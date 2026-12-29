@@ -2890,6 +2890,20 @@ describe('RendererLite', () => {
       expect(region.isCanvas).toBe(true);
     });
 
+    it('should show all canvas widgets of a preloaded layout', async () => {
+      const text = (id) => `<media id="${id}" type="text" duration="10"><options/><raw>${id}</raw></media>`;
+      await renderer.preloadLayout(`<layout width="1920" height="1080" duration="60">
+        <region id="r1" type="canvas" width="1920" height="1080" top="0" left="0">${text('c1')}${text('c2')}</region>
+      </layout>`, 7);
+      const started = [];
+      renderer.on('widgetStart', ({ widgetId }) => started.push(widgetId));
+
+      renderer.showLayout(7);
+
+      expect(renderer.regions.get('r1').isCanvas).toBe(true);
+      await vi.waitFor(() => expect(started).toEqual(['c1', 'c2']));
+    });
+
     it('should render all canvas widgets simultaneously', async () => {
       vi.useFakeTimers();
 
