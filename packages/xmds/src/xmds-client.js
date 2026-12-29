@@ -207,9 +207,12 @@ export class XmdsClient {
         continue;
       }
       if (name === 'tags') {
-        // Parse <tags><tag>value</tag>...</tags> into array
+        // Parse <tags><tag><tagName/><tagValue/></tag>...</tags> into 'name|value'
+        // (or 'name' without a value). Older form: <tag>text</tag>
         for (const tagEl of child.querySelectorAll('tag')) {
-          if (tagEl.textContent) tags.push(tagEl.textContent);
+          const parts = Array.from(tagEl.children, el => el.textContent).filter(Boolean);
+          const tag = parts.length > 0 ? parts.join('|') : tagEl.textContent;
+          if (tag) tags.push(tag);
         }
         continue;
       }

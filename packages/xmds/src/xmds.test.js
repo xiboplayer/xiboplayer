@@ -117,6 +117,17 @@ describe('XmdsClient - RegisterDisplay commands and tags', () => {
     ]);
   });
 
+  it('should join tag names and values as name|value', () => {
+    const { tags } = client.parseRegisterDisplayResponse(REGISTER_DISPLAY_XML);
+    expect(tags).toEqual(['lobby', 'geoApiKey|abc123']);
+  });
+
+  it('should still parse plain text tags', () => {
+    const { tags } = client.parseRegisterDisplayResponse(
+      '<display code="READY"><tags><tag>geoApiKey|abc123</tag></tags></display>');
+    expect(tags).toEqual(['geoApiKey|abc123']);
+  });
+
   it('should still parse commands in the attribute format', () => {
     const { commands } = client.parseRegisterDisplayResponse(`<display code="READY"><commands>
       <command code="REBOOT" commandString="reboot" validationString="ok"/>

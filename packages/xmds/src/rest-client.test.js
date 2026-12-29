@@ -63,7 +63,7 @@ describe('RestClient', () => {
 
   // ─── RegisterDisplay ────────────────────────────────────────
 
-  describe('RegisterDisplay commands', () => {
+  describe('RegisterDisplay commands and tags', () => {
     const parse = (display) => client._parseRegisterDisplayJson({
       display: { '@attributes': { code: 'READY' }, ...display },
     });
@@ -80,6 +80,14 @@ describe('RestClient', () => {
         { commandCode: 'REBOOT', commandString: 'reboot', validationString: '' },
         { commandCode: 'EMPTY', commandString: '', validationString: '' },
       ]);
+    });
+
+    it('joins tag names and values as name|value', () => {
+      expect(parse({ tags: ['lobby', 'geoApiKey|abc123'] }).tags).toEqual(['lobby', 'geoApiKey|abc123']);
+      expect(parse({ tags: { tag: [{ tagName: 'lobby' }, { tagName: 'geoApiKey', tagValue: 'abc123' }] } }).tags)
+        .toEqual(['lobby', 'geoApiKey|abc123']);
+      expect(parse({ tags: { tag: { tagName: 'geoApiKey', tagValue: 'abc123' } } }).tags)
+        .toEqual(['geoApiKey|abc123']);
     });
 
     it('still reads commands sent as a list', () => {

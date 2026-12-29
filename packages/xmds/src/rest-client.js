@@ -291,15 +291,13 @@ export class RestClient {
         continue;
       }
       if (key === 'tags') {
-        const extractTag = (t) => typeof t === 'object' ? (t.tag || t.value || '') : String(t);
-        if (Array.isArray(value)) {
-          tags = value.map(extractTag).filter(Boolean);
-        } else if (value && typeof value === 'object') {
-          const t = extractTag(value);
-          if (t) tags = [t];
-        } else if (typeof value === 'string' && value) {
-          tags = [value];
-        }
+        // The CMS sends ['name|value']; unflattened XML gives { tag: [{ tagName, tagValue }] }
+        const extractTag = (t) => {
+          if (typeof t !== 'object') return String(t);
+          if (t?.tagName) return typeof t.tagValue === 'string' ? `${t.tagName}|${t.tagValue}` : t.tagName;
+          return t?.tag || t?.value || '';
+        };
+        tags = [value?.tag ?? value ?? []].flat().map(extractTag).filter(Boolean);
         continue;
       }
       settings[key] = typeof value === 'object' ? JSON.stringify(value) : String(value);
