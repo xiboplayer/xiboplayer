@@ -1306,7 +1306,9 @@ export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath,
   const app = createProxyApp({ pwaPath, appVersion, pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands });
 
   return new Promise((resolve, reject) => {
-    const server = app.listen(port, listenAddress, () => {
+    const server = app.listen(port, listenAddress, (err) => {
+      if (err) return; // Express calls back on failure too; rejected in 'error' below
+
       logServer.info(`Running on http://${listenAddress}:${port}`);
       logServer.info('READY');
 
