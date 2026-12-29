@@ -1045,6 +1045,48 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(7);
     });
 
+    it('should let the schedule go on underneath', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      await core.overlayLayout('555');
+
+      core.advanceToNextLayout();
+
+      expect(spy).toHaveBeenCalledWith(100);
+    });
+
+    it('should end without touching the layout underneath', async () => {
+      const prepare = createSpy();
+      const revert = createSpy();
+      core.on('layout-prepare-request', prepare);
+      core.on('revert-to-schedule', revert);
+      core.setCurrentLayout(100);
+      await core.overlayLayout('555');
+
+      await core.revertToSchedule();
+
+      expect(revert).toHaveBeenCalledTimes(1);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(core.getCurrentLayoutId()).toBe(100);
+      expect(core.isLayoutOverridden()).toBe(false);
+    });
+
+    it('should end after one play, unless it has a duration', async () => {
+      const revert = createSpy();
+      core.on('revert-to-schedule', revert);
+
+      await core.overlayLayout('555', { duration: 3600 });
+      core.overlayPlayed(555);
+      expect(revert).not.toHaveBeenCalled();
+
+      await core.overlayLayout('555');
+      core.overlayPlayed(444); // another overlay
+      expect(revert).not.toHaveBeenCalled();
+      core.overlayPlayed(555);
+      expect(revert).toHaveBeenCalledTimes(1);
+      vi.clearAllTimers();
+    });
+
     it('should overwrite previous layout override', async () => {
       await core.overlayLayout('100');
       expect(core._layoutOverride).toEqual({ layoutId: 100, type: 'overlay', duration: 0 });
@@ -1104,7 +1146,7 @@ describe('PlayerCore', () => {
     });
 
     it('should re-evaluate schedule after clearing override', async () => {
-      core._layoutOverride = { layoutId: 999, type: 'overlay' };
+      core._layoutOverride = { layoutId: 999, type: 'change' };
       core.setCurrentLayout(999);
 
       const revertSpy = createSpy();

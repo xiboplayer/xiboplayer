@@ -983,8 +983,9 @@ export class PlayerCore extends EventEmitter {
    * Pops the next entry from the queue and emits layout-prepare-request.
    */
   advanceToNextLayout() {
-    // Don't cycle if we're in a layout override (XMR changeLayout/overlayLayout)
-    if (this._layoutOverride) {
+    // Don't cycle while another layout replaces the schedule (XMR changeLayout).
+    // An overlay is shown on top: the schedule goes on underneath.
+    if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
       log.info('Layout override active, not advancing schedule');
       return;
     }
@@ -1072,7 +1073,7 @@ export class PlayerCore extends EventEmitter {
    * Skips sync-manager logic — manual navigation is local only.
    */
   advanceToPreviousLayout() {
-    if (this._layoutOverride) {
+    if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
       log.info('Layout override active, not going back');
       return;
     }
@@ -1424,11 +1425,28 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * An overlay played for the duration of its layout (called by the platform layer).
+   * A pushed overlay without a duration of its own ends now.
+   */
+  overlayPlayed(layoutId) {
+    const override = this._layoutOverride;
+    if (override?.type === 'overlay' && override.layoutId === layoutId && !override.duration) {
+      this.revertToSchedule();
+    }
+  }
+
+  /**
    * Revert to scheduled content after changeLayout/overlayLayout override
    */
   async revertToSchedule() {
     log.info('Reverting to scheduled content');
+    const wasOverlay = this._layoutOverride?.type === 'overlay';
     this._layoutOverride = null;
+    if (wasOverlay) {
+      // The layout underneath never stopped
+      this.emit(E.REVERT_TO_SCHEDULE);
+      return;
+    }
     this.currentLayoutId = null;
     this.emit(E.REVERT_TO_SCHEDULE);
 

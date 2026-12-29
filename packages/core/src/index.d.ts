@@ -60,6 +60,7 @@ export class PlayerCore {
   changeLayoutByCode(layoutCode: string): Promise<void>;
   overlayLayout(layoutId: number | string, options?: { duration?: number }): Promise<void>;
   revertToSchedule(): Promise<void>;
+  overlayPlayed(layoutId: number): void;
   requestLayoutChange(layoutId: number): Promise<void>;
 
   notifyMediaReady(fileId: number | string, fileType?: string): void;

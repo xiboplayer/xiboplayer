@@ -67,6 +67,7 @@ class PwaPlayer {
   private displaySettings: any = null;
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
+  private _pushedOverlayId: number | null = null; // Overlay layout pushed over XMR
   private preparingLayoutId: number | null = null; // Guard against concurrent prepareLayout calls
   private _pendingRetryLayoutId: number | null = null; // Queued retry when check-pending-layout arrives during preparation
   private _screenshotInterval: any = null;
@@ -755,15 +756,17 @@ class PwaPlayer {
     // Overlay layout push from XMR
     this.core.on(E.OVERLAY_LAYOUT_REQUEST, async (layoutId: number) => {
       log.info('Overlay layout requested:', layoutId);
-      // Re-use existing overlay rendering (schedule-driven overlays already work)
-      // Just need to prepare and render the overlay layout
-      await this.prepareLayout(layoutId);
-      this.renderer.showLayout(layoutId);
+      this.stopPushedOverlay();
+      this._pushedOverlayId = layoutId;
+      await this.showPushedOverlay();
     });
+
+    this.renderer.on('overlayEnd', (layoutId: number) => this.core.overlayPlayed(layoutId));
 
     // Revert to schedule (undo XMR layout override)
     this.core.on(E.REVERT_TO_SCHEDULE, () => {
       log.info('Reverting to scheduled content');
+      this.stopPushedOverlay();
       this.updateStatus('Reverting to schedule...');
     });
 
@@ -807,6 +810,10 @@ class PwaPlayer {
 
     // Handle check-pending-layout events — layout was pending download, now ready
     this.core.on(E.CHECK_PENDING_LAYOUT, async (layoutId: number) => {
+      if (layoutId === this._pushedOverlayId) {
+        await this.showPushedOverlay();
+        return;
+      }
       await this.prepareLayout(layoutId);
       this.renderer.showLayout(layoutId);
     });
@@ -1903,7 +1910,7 @@ class PwaPlayer {
 
       // If a new layout is already pending download, don't advance
       // (avoids redundant XMDS calls and duplicate download requests)
-      const pending = this.core.getPendingLayouts();
+      const pending = this.core.getPendingLayouts().filter(id => id !== this._pushedOverlayId);
       if (pending.length > 0) {
         log.info(`Layout ${pending[0]} pending download, skipping advance`);
         return;
@@ -2136,6 +2143,46 @@ class PwaPlayer {
         log.error(`Failed to check/re-download ${storedAs}:`, err.message);
       }
     });
+  }
+
+  /**
+   * Show the overlay pushed over XMR on top of the current layout. If its files
+   * are not here yet, it is marked as pending and shown once they are.
+   */
+  private async showPushedOverlay() {
+    const layoutId = this._pushedOverlayId;
+    if (layoutId === null) return;
+    try {
+      const xlfXml = await (await store.get(`${STORE_PREFIX}/layouts`, String(layoutId)))?.text();
+      if (!xlfXml) {
+        log.info('Overlay layout not in cache yet, marking as pending:', layoutId);
+        this.core.setPendingLayout(layoutId, [String(layoutId)]);
+        return;
+      }
+      const xlfDoc = new DOMParser().parseFromString(xlfXml, 'text/xml');
+      const { allMedia } = this.getMediaIds(xlfDoc);
+      if (!await this.checkAllMediaCached(allMedia)) {
+        log.info('Waiting for the media of overlay layout', layoutId);
+        this.core.setPendingLayout(layoutId, allMedia);
+        return;
+      }
+      await this.fetchWidgetHtml(xlfDoc, layoutId);
+      this.core.pendingLayouts.delete(layoutId);
+      if (this._pushedOverlayId !== layoutId) return; // reverted meanwhile
+      await this.renderer.renderOverlay(xlfXml, layoutId);
+    } catch (error: any) {
+      log.error('Failed to show overlay layout:', layoutId, error);
+      this.reportFault('LAYOUT_LOAD_FAILED', `Failed to show overlay layout ${layoutId}: ${error?.message || error}`, { layoutId });
+    }
+  }
+
+  /** Remove the overlay pushed over XMR, if any */
+  private stopPushedOverlay() {
+    const layoutId = this._pushedOverlayId;
+    this._pushedOverlayId = null;
+    if (layoutId === null) return;
+    this.core.pendingLayouts.delete(layoutId);
+    if (this.renderer.getActiveOverlays().includes(layoutId)) this.renderer.stopOverlay(layoutId);
   }
 
   /**

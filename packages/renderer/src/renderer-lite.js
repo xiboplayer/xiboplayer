@@ -4227,7 +4227,7 @@ export class RendererLite {
       overlayDiv.style.height = '100%';
       overlayDiv.style.zIndex = String(1000 + priority); // Higher priority = higher z-index
       overlayDiv.style.pointerEvents = 'auto'; // Enable clicks on overlay
-      overlayDiv.style.backgroundColor = layout.bgcolor;
+      // No background: the layout underneath stays visible around the regions
 
       // Calculate scale for overlay layout
       this.calculateScale(layout);
