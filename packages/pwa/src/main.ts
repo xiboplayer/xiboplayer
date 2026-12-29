@@ -14,6 +14,7 @@ import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
+import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { SetupOverlay } from './setup-overlay.js';
 
@@ -486,6 +487,9 @@ class PwaPlayer {
 
       // Initialize log reporter for CMS log submission (namespaced by CMS ID)
       this.logReporter = new LogReporter(cmsId);
+      // Store only what the CMS log level asks for. 'error' is the CMS
+      // default; the display profile value replaces it once settings arrive.
+      this.logReporter.setLevel('error');
       await this.logReporter.init();
       log.info(`Log reporter initialized${cmsId ? ` (CMS: ${cmsId})` : ''}`);
 
@@ -535,6 +539,22 @@ class PwaPlayer {
       // Initialize display settings manager
       this.displaySettings = new DisplaySettings();
       log.info('Display settings manager initialized');
+
+      // Size and position of the player from the display profile
+      let appliedArea = '';
+      this.displaySettings.on('settings-applied', () => {
+        const container = document.getElementById('player-container');
+        if (!container) return;
+        const area = this.displaySettings.getPlayerArea();
+        applyPlayerArea(container, area);
+        const key = JSON.stringify(area);
+        if (key !== appliedArea) {
+          appliedArea = key;
+          log.info(area
+            ? `Player area: ${area.width || 'full'}x${area.height || 'full'} at ${area.left},${area.top}`
+            : 'Player area: full window');
+        }
+      });
 
       // Log version and environment information for debugging
       const buildDate = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '?';
@@ -750,7 +770,10 @@ class PwaPlayer {
         log.info(`Collection interval changed to ${newInterval}s`);
       });
 
-      this.displaySettings.on('settings-applied', (_settings: any, changes: string[]) => {
+      this.displaySettings.on('settings-applied', (settings: any, changes: string[]) => {
+        if (settings?.logLevel) {
+          this.logReporter?.setLevel(settings.logLevel);
+        }
         if (changes.length > 0) {
           log.info('Settings updated from CMS:', changes.join(', '));
         }
@@ -1047,11 +1070,17 @@ class PwaPlayer {
 
   /**
    * Setup download and cache event handlers.
-   * Handles FILES_RECEIVED, DOWNLOAD_REQUEST, PURGE_REQUEST, PURGE_ALL_REQUEST.
+   * Handles FILES_RECEIVED, FILES_RESTORED, DOWNLOAD_REQUEST, PURGE_REQUEST, PURGE_ALL_REQUEST.
    */
   private setupDownloadEventHandlers() {
     this.core.on(E.FILES_RECEIVED, (files: any[]) => {
+      this.rememberStoredNames(files);
       this.updateStatus(`Downloading ${files.length} files...`);
+    });
+
+    // Offline start: the CMS is unreachable, but the file list was cached earlier
+    this.core.on(E.FILES_RESTORED, (files: any[]) => {
+      this.rememberStoredNames(files);
     });
 
     this.core.on(E.DOWNLOAD_REQUEST, async (groupedFiles: any) => {
@@ -1569,6 +1598,19 @@ class PwaPlayer {
   }
 
   /**
+   * Remember fileId→saveAs from RequiredFiles data. Runs when the list arrives
+   * from the CMS and when it is restored from the offline cache, so stored media
+   * can be located whether or not a download is started.
+   */
+  private rememberStoredNames(files: any[]) {
+    for (const f of files) {
+      if (f.saveAs) {
+        this._fileIdToSaveAs.set(String(f.id), f.saveAs);
+      }
+    }
+  }
+
+  /**
    * Enqueue files for download — runs in main thread, no SW messaging.
    * Ported from MessageHandler.handleDownloadFiles() with direct callbacks.
    */
@@ -1580,12 +1622,6 @@ class PwaPlayer {
     /** Store key = URL path without leading / and query params */
     const storeKeyFrom = (f: any) => (f.path || '').split('?')[0].replace(/^\/+/, '') || `${f.type || 'media'}/${f.id}`;
 
-    // Build fileId→saveAs map from CMS RequiredFiles data
-    for (const f of files) {
-      if (f.saveAs) {
-        this._fileIdToSaveAs.set(String(f.id), f.saveAs);
-      }
-    }
     // Build lookup maps from flat CMS file list
     const xlfFiles = new Map();
     const resources: any[] = [];
@@ -2553,9 +2589,12 @@ class PwaPlayer {
     await this.submitCollectedData({
       name: 'stats',
       pendingFlag: '_pendingFollowerStats',
-      getItems: async () => aggregationLevel === 'Aggregate'
-        ? this.statsCollector.getAggregatedStatsForSubmission(50)
-        : this.statsCollector.getStatsForSubmission(50),
+      getItems: async () => {
+        const limit = await this.statsCollector.getSubmissionBatchSize();
+        return aggregationLevel === 'Aggregate'
+          ? this.statsCollector.getAggregatedStatsForSubmission(limit)
+          : this.statsCollector.getStatsForSubmission(limit);
+      },
       formatFn: formatStats,
       delegateFn: (xml) => this.syncManager.reportStats(xml),
       submitFn: (xml) => this.xmds.submitStats(xml),
@@ -2572,7 +2611,9 @@ class PwaPlayer {
     await this.submitCollectedData({
       name: 'logs',
       pendingFlag: '_pendingFollowerLogs',
-      getItems: () => this.logReporter.getLogsForSubmission(),
+      getItems: async () => this.logReporter.getLogsForSubmission(
+        await this.logReporter.getSubmissionBatchSize()
+      ),
       formatFn: formatLogs,
       delegateFn: (xml) => this.syncManager.reportLogs(xml),
       submitFn: (xml) => this.xmds.submitLog(xml),

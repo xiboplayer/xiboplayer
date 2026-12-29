@@ -387,7 +387,7 @@ export class RendererLite {
       this.resizeObserver = new ResizeObserver(() => {
         if (this._resizeSuppressed) return;
         if (resizeTimer) clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => this.rescaleRegions(), 150);
+        resizeTimer = setTimeout(() => this._onContainerResize(), 150);
       });
       this.resizeObserver.observe(this.container);
     }
@@ -445,22 +445,55 @@ export class RendererLite {
     if (!this.currentLayout) return;
 
     this.calculateScale(this.currentLayout);
+    this._applyScaleToRegions(this.regions);
 
-    for (const [regionId, region] of this.regions) {
+    // Rescale active overlays too
+    for (const [overlayId, overlay] of this.activeOverlays) {
+      this.calculateScale(overlay.layout);
+      this._applyScaleToRegions(overlay.regions);
+    }
+  }
+
+  /**
+   * Apply the current scale factor to a set of regions
+   * @param {Map} regions - Region entries (element + config)
+   */
+  _applyScaleToRegions(regions) {
+    for (const region of regions.values()) {
       this.applyRegionScale(region.element, region.config);
       // Update region dimensions for transition calculations
       region.width = region.config.width * this.scaleFactor;
       region.height = region.config.height * this.scaleFactor;
     }
+  }
 
-    // Rescale active overlays too
-    for (const [overlayId, overlay] of this.activeOverlays) {
-      this.calculateScale(overlay.layout);
-      for (const [regionId, region] of overlay.regions) {
-        this.applyRegionScale(region.element, region.config);
-        region.width = region.config.width * this.scaleFactor;
-        region.height = region.config.height * this.scaleFactor;
-      }
+  /**
+   * Container resized (window resize, display unplugged and plugged back in)
+   */
+  _onContainerResize() {
+    this.rescaleRegions();
+    this._reloadResizedWidgets(this.container);
+  }
+
+  /**
+   * Reload CMS widget iframes whose size changed since they loaded.
+   * Widget HTML from the CMS scales its content once on load, so a widget
+   * loaded at another size (e.g. while no display was connected) would keep
+   * the wrong scale until its layout is rendered again.
+   * @param {HTMLElement} root - Element containing the widget iframes
+   */
+  _reloadResizedWidgets(root) {
+    for (const iframe of root.querySelectorAll('iframe[data-reload-on-resize]')) {
+      const loaded = iframe._loadedSize;
+      const width = iframe.clientWidth;
+      const height = iframe.clientHeight;
+      if (!loaded || !width || !height) continue;
+      if (width === loaded.width && height === loaded.height) continue;
+      const src = iframe.getAttribute('src');
+      if (!src || src === 'about:blank') continue;
+      this.log.info(`Reloading widget iframe after resize (${loaded.width}x${loaded.height} → ${width}x${height})`);
+      iframe._loadedSize = null;
+      iframe.setAttribute('src', src);
     }
   }
 
@@ -3264,6 +3297,13 @@ export class RendererLite {
     iframe.style.border = 'none';
     iframe.style.opacity = '0';
 
+    // Widget HTML scales itself once on load: remember the size it loaded at
+    // so _reloadResizedWidgets() can reload it after the region is resized
+    iframe.dataset.reloadOnResize = '';
+    iframe.addEventListener('load', () => {
+      iframe._loadedSize = { width: iframe.clientWidth, height: iframe.clientHeight };
+    });
+
     // Get widget HTML (may return { url } for cache-path loading or string for blob)
     let html = widget.raw;
     if (this.options.getWidgetHtml) {
@@ -3817,8 +3857,11 @@ export class RendererLite {
       this.container.style.backgroundImage = '';
     }
 
-    // Recalculate scale for the preloaded layout
+    // Recalculate scale for the preloaded layout and reapply it: the window
+    // may have been resized since the preload (e.g. display reconnected)
     this.calculateScale(preloaded.layout);
+    this._applyScaleToRegions(this.regions);
+    this._reloadResizedWidgets(preloaded.container);
 
     // Attach interactive action listeners
     this.attachActionListeners(preloaded.layout);
