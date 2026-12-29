@@ -1360,6 +1360,48 @@ describe('PlayerCore', () => {
         expect((await run(commands, 200)).result).toMatchObject({ success: false, status: 200 });
       });
 
+      describe('when the page is served by the local server', () => {
+        const PAGE = window.location.href;
+        beforeEach(() => globalThis.jsdom.reconfigure({ url: 'http://localhost:8765/player/pwa/' }));
+        afterEach(() => globalThis.jsdom.reconfigure({ url: PAGE }));
+
+        const commands = { X: { commandString: 'http|http://relay.local/on|text/plain|{"method":"PUT"}', validationString: '' } };
+        const relay = async (status, answer) => {
+          const spy = createSpy();
+          core.on('command-result', spy);
+          global.fetch = vi.fn(async (url) => (url === '/http-command'
+            ? { ok: status === 200, status, json: async () => answer }
+            : { ok: true, status: 200 }));
+          await core.executeCommand('X', commands);
+          core.removeAllListeners('command-result');
+          return spy.mock.calls[0][0];
+        };
+
+        it('should let the server send it, as the CMS wrote it', async () => {
+          const result = await relay(200, { status: 204, body: '', truncated: false });
+          expect(result).toEqual({ code: 'X', success: true, status: 204 });
+          expect(global.fetch).toHaveBeenCalledTimes(1);
+          const [url, options] = global.fetch.mock.calls[0];
+          expect(url).toBe('/http-command');
+          expect(options.method).toBe('POST');
+          expect(JSON.parse(options.body)).toEqual({ commandString: commands.X.commandString });
+        });
+
+        it('should fail when the device refuses it', async () => {
+          expect(await relay(200, { status: 500 })).toEqual({ code: 'X', success: false, status: 500 });
+        });
+
+        it.each([403, 400, 502, 504])('should report why the server did not send it (%s)', async (status) => {
+          expect(await relay(status, { error: 'why' })).toEqual({ code: 'X', success: false, reason: 'why' });
+          expect(global.fetch).toHaveBeenCalledTimes(1);
+        });
+
+        it('should call the device itself if the server is too old to do it', async () => {
+          expect(await relay(404, {})).toEqual({ code: 'X', success: true, status: 200 });
+          expect(global.fetch.mock.calls[1]).toEqual(['http://relay.local/on', expect.objectContaining({ method: 'PUT' })]);
+        });
+      });
+
       it('should report options it cannot read, and send nothing', async () => {
         const { url, result } = await run({ X: { commandString: 'http|http://relay.local/on|text/plain|{broken' } });
         expect(url).toBeUndefined();

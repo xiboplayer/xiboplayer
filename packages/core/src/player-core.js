@@ -117,6 +117,37 @@ function parseHttpCommand(commandString) {
   return { url, options };
 }
 
+/** Whether this page comes from our local server (Electron, Chromium kiosk) */
+function hasLocalServer() {
+  return Boolean(globalThis.electronAPI?.isElectron)
+    || /^http:\/\/(localhost|127\.[\d.]+|\[::1\])(:|\/|$)/.test(globalThis.location?.href || '');
+}
+
+/**
+ * Send an HTTP command to its device. CORS keeps a page from reaching most devices,
+ * so the local server does it, if there is one: it only sends commands of the CMS.
+ * @param {string} commandString - As received from the CMS
+ * @returns {Promise<number>} HTTP status given by the device
+ */
+async function sendHttpCommand(commandString) {
+  const { url, options } = parseHttpCommand(commandString);
+  if (hasLocalServer()) {
+    const relay = await fetch('/http-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ commandString }),
+      signal: AbortSignal.timeout(15000), // the server waits 10s for the device
+    });
+    if (relay.status !== 404) { // 404: a server without this route
+      const answer = await relay.json();
+      if (relay.status !== 200) throw new Error(answer.error || `Local server: ${relay.status}`);
+      return answer.status;
+    }
+  }
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) });
+  return response.status;
+}
+
 export class PlayerCore extends EventEmitter {
   constructor(options) {
     super();
@@ -1608,15 +1639,14 @@ export class PlayerCore extends EventEmitter {
     // Only HTTP commands are possible in a browser
     if (commandString.startsWith('http|')) {
       try {
-        const { url, options } = parseHttpCommand(commandString);
-        const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) });
+        const status = await sendHttpCommand(commandString);
         // The validation string is a regular expression for the output: here, the status
         const success = command.validationString
-          ? new RegExp(command.validationString).test(String(response.status))
-          : response.ok;
+          ? new RegExp(command.validationString).test(String(status))
+          : status >= 200 && status < 300;
         this._lastCommandSuccess = success;
-        log.info(`HTTP command ${commandCode} result: ${response.status}`);
-        this.emit(E.COMMAND_RESULT, { code: commandCode, success, status: response.status });
+        log.info(`HTTP command ${commandCode} result: ${status}`);
+        this.emit(E.COMMAND_RESULT, { code: commandCode, success, status });
       } catch (error) {
         this._lastCommandSuccess = false;
         log.error(`HTTP command ${commandCode} failed:`, error);
