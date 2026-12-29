@@ -151,7 +151,7 @@ new StatsCollector(cmsId?)
 | `startLayout(layoutId, scheduleId, opts?)` | Promise | Start tracking layout |
 | `endLayout(layoutId, scheduleId)` | Promise | End layout, save to DB |
 | `startWidget(mediaId, layoutId, scheduleId, widgetId?, opts?)` | Promise | Start tracking widget |
-| `endWidget(mediaId, layoutId, scheduleId)` | Promise | End widget, save to DB |
+| `endWidget(mediaId, layoutId, scheduleId, widgetId?)` | Promise | End widget, save to DB |
 | `recordEvent(tag, layoutId, widgetId, scheduleId)` | Promise | Record instant event |
 | `getStatsForSubmission(limit?)` | Promise<Array> | Get unsubmitted stats (default 50) |
 | `getAggregatedStatsForSubmission(limit?)` | Promise<Array> | Get grouped stats |

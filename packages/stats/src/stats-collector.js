@@ -209,7 +209,7 @@ export class StatsCollector {
     }
 
     // Key excludes scheduleId: it may change mid-play during collection cycles.
-    const key = `media-${mediaId}-${layoutId}`;
+    const key = this._widgetKey(mediaId, layoutId, widgetId);
 
     // Widget replay: end previous cycle silently before starting new one
     if (this.inProgressStats.has(key)) {
@@ -238,6 +238,11 @@ export class StatsCollector {
     log.debug(`Started tracking widget ${mediaId} in layout ${layoutId}`);
   }
 
+  /** In-progress key: two widgets of a layout can show the same media */
+  _widgetKey(mediaId, layoutId, widgetId) {
+    return widgetId ? `widget-${widgetId}-${layoutId}` : `media-${mediaId}-${layoutId}`;
+  }
+
   /**
    * End tracking a widget/media
    *
@@ -247,15 +252,16 @@ export class StatsCollector {
    * @param {number} mediaId - Media ID from CMS
    * @param {number} layoutId - Parent layout ID
    * @param {number} scheduleId - Schedule ID
+   * @param {string|number} [widgetId] - Widget ID, as given to startWidget()
    * @returns {Promise<void>}
    */
-  async endWidget(mediaId, layoutId, scheduleId) {
+  async endWidget(mediaId, layoutId, scheduleId, widgetId) {
     if (!this.db) {
       log.warn('Stats database not initialized');
       return;
     }
 
-    const key = `media-${mediaId}-${layoutId}`;
+    const key = this._widgetKey(mediaId, layoutId, widgetId);
     const stat = this.inProgressStats.get(key);
 
     if (!stat) {
@@ -658,6 +664,7 @@ export class StatsCollector {
  *         scheduleid="123" layoutid="456" mediaid="789" count="1" duration="60" />
  * </stats>
  * ```
+ * where mediaid is the widget id.
  *
  * @param {Array} stats - Array of stat objects from getStatsForSubmission()
  * @returns {string} XML string for XMDS SubmitStats
@@ -686,25 +693,17 @@ export function formatStats(stats) {
       `layoutid="${stat.layoutId}"`,
     ];
 
-    // Add mediaId and widgetId for media/widget stats
-    if (stat.type === 'media') {
-      if (stat.mediaId) {
-        attrs.push(`mediaid="${stat.mediaId}"`);
-      }
-      // Include widgetId for non-library widgets (native widgets have no mediaId)
-      if (stat.widgetId) {
-        attrs.push(`widgetid="${stat.widgetId}"`);
+    // Despite its name, the CMS takes mediaid as the widget id, and finds the
+    // library media itself. Rows saved by older versions have no widgetId.
+    if (stat.type === 'media' || stat.type === 'event') {
+      const widgetId = stat.widgetId || stat.mediaId;
+      if (widgetId) {
+        attrs.push(`mediaid="${escapeXml(String(widgetId))}"`);
       }
     }
 
-    // Add tag and widgetId for event stats
-    if (stat.type === 'event') {
-      if (stat.tag) {
-        attrs.push(`tag="${escapeXml(stat.tag)}"`);
-      }
-      if (stat.widgetId) {
-        attrs.push(`widgetid="${stat.widgetId}"`);
-      }
+    if (stat.type === 'event' && stat.tag) {
+      attrs.push(`tag="${escapeXml(stat.tag)}"`);
     }
 
     // Add count and duration

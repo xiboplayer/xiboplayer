@@ -25,7 +25,7 @@ export class StatsCollector {
   startLayout(layoutId: number, scheduleId: number, options?: { enableStat?: boolean }): Promise<void>;
   endLayout(layoutId: number, scheduleId: number): Promise<void>;
   startWidget(mediaId: number, layoutId: number, scheduleId: number, widgetId?: string | number, options?: { enableStat?: boolean }): Promise<void>;
-  endWidget(mediaId: number, layoutId: number, scheduleId: number): Promise<void>;
+  endWidget(mediaId: number, layoutId: number, scheduleId: number, widgetId?: string | number): Promise<void>;
   recordEvent(tag: string, layoutId: number, widgetId: number, scheduleId: number): Promise<void>;
   trim(): Promise<number>;
   getSubmissionBatchSize(): Promise<number>;

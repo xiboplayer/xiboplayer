@@ -566,6 +566,26 @@ export class ScheduleManager {
   }
 
   /**
+   * Get the id of the schedule event a layout is playing for (proof of play).
+   * If several events have the layout, the active one with the highest priority.
+   * @param {string|number} layoutId
+   * @returns {number} 0 if no event has it, e.g. the default layout
+   */
+  getScheduleId(layoutId) {
+    const id = parseLayoutFile(layoutId);
+    const has = (layout) => parseLayoutFile(layout.file || layout.id) === id;
+    const events = [
+      ...(this.schedule?.layouts || []).filter(has),
+      ...(this.schedule?.campaigns || []).filter(c => c.layouts?.some(has)),
+    ];
+    const now = new Date();
+    const active = events.filter(e => this.isRecurringScheduleActive(e, now) && this.isTimeActive(e, now));
+    const [event] = (active.length > 0 ? active : events)
+      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    return parseInt(event?.scheduleid, 10) || 0;
+  }
+
+  /**
    * Get metadata for a layout file (syncEvent, shareOfVoice, etc.)
    * @param {string} layoutFile - Layout file identifier
    * @returns {Object|null} Metadata or null if not found

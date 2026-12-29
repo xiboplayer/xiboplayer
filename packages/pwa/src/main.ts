@@ -62,7 +62,7 @@ class PwaPlayer {
   private logReporter: any = null;
   private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
   private displaySettings: any = null;
-  private currentScheduleId: number = -1; // Track scheduleId for stats
+  private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
   private preparingLayoutId: number | null = null; // Guard against concurrent prepareLayout calls
   private _pendingRetryLayoutId: number | null = null; // Queued retry when check-pending-layout arrives during preparation
@@ -637,14 +637,6 @@ class PwaPlayer {
     this.core.on(E.SCHEDULE_RECEIVED, (schedule: any) => {
       this.updateStatus('Processing schedule...');
 
-      // Extract scheduleId for stats tracking
-      // Check layouts or campaigns for scheduleId
-      if (schedule.layouts && schedule.layouts.length > 0) {
-        this.currentScheduleId = parseInt(schedule.layouts[0].scheduleid) || -1;
-      } else if (schedule.campaigns && schedule.campaigns.length > 0) {
-        this.currentScheduleId = parseInt(schedule.campaigns[0].scheduleid) || -1;
-      }
-
       // Selectively clear preloaded layouts not in the new schedule.
       // Keep warm entries whose layout ID is still scheduled — their DOM is still valid.
       // (The CMS schedule CRC changes every collection due to timestamps, even when
@@ -673,8 +665,6 @@ class PwaPlayer {
         }
         this.scheduledLayoutIds = scheduledIds;
       }
-
-      log.debug('Current scheduleId for stats:', this.currentScheduleId);
     });
 
     this.core.on(E.LAYOUT_PREPARE_REQUEST, async (layoutId: number) => {
@@ -1853,6 +1843,8 @@ class PwaPlayer {
       const layoutDur = this.core.getLayoutDuration(layoutId) || _layout?.duration;
       this.timelineOverlay?.update(null, layoutId, layoutDur);
 
+      this.currentScheduleId = scheduleManager.getScheduleId(layoutId);
+
       // Track stats: start layout (only if enableStat is not disabled)
       if (this.statsCollector && this._currentLayoutEnableStat) {
         this.statsCollector.startLayout(layoutId, this.currentScheduleId).catch((err: any) => {
@@ -1915,7 +1907,7 @@ class PwaPlayer {
 
       // Track stats: start widget/media (only if enableStat is not disabled)
       if (this.statsCollector && mediaId && data.enableStat !== false) {
-        this.statsCollector.startWidget(mediaId, layoutId, this.currentScheduleId).catch((err: any) => {
+        this.statsCollector.startWidget(mediaId, layoutId, this.currentScheduleId, widgetId).catch((err: any) => {
           log.error('Failed to start widget stat:', err);
         });
       }
@@ -1927,7 +1919,7 @@ class PwaPlayer {
 
       // Track stats: end widget/media (only if enableStat is not disabled)
       if (this.statsCollector && mediaId && data.enableStat !== false) {
-        this.statsCollector.endWidget(mediaId, layoutId, this.currentScheduleId).catch((err: any) => {
+        this.statsCollector.endWidget(mediaId, layoutId, this.currentScheduleId, widgetId).catch((err: any) => {
           log.error('Failed to end widget stat:', err);
         });
       }
