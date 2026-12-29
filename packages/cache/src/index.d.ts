@@ -130,7 +130,7 @@ export interface BrowserContentStore extends ContentStore {
 
 export class StoreClient {
   has(type: string, id: string | number): Promise<boolean>;
-  downloadState(storeKey: string, wanted?: { chunkSize?: number }): Promise<{ complete: boolean; chunks: Set<number> }>;
+  downloadState(storeKey: string, wanted?: { md5?: string; chunkSize?: number }): Promise<{ complete: boolean; chunks: Set<number> }>;
   get(type: string, id: string | number): Promise<Blob | null>;
   put(type: string, id: string | number, body: Blob | ArrayBuffer | string, contentType?: string): Promise<boolean>;
   remove(files: Array<{ type: string; id: string | number }>): Promise<{ deleted: number; total: number }>;

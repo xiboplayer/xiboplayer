@@ -1619,6 +1619,7 @@ class PwaPlayer {
       try {
         const headers: Record<string, string> = {};
         if (xlfFile.cmsDownloadUrl) headers['X-Cms-Download-Url'] = xlfFile.cmsDownloadUrl;
+        if (xlfFile.md5) headers['X-Store-MD5'] = xlfFile.md5;
         const resp = await fetch(xlfFile.path, Object.keys(headers).length ? { headers } : undefined);
         if (resp.ok) {
           xlfText = await resp.text();
@@ -1643,7 +1644,7 @@ class PwaPlayer {
       const storeKey = storeKeyFrom(file);
 
       // Check if already stored on disk
-      const stored = await store.downloadState(storeKey, { chunkSize: this._chunkConfig.chunkSize });
+      const stored = await store.downloadState(storeKey, { md5: file.md5, chunkSize: this._chunkConfig.chunkSize });
       if (stored.complete) return false;
 
       // Check if already downloading (download manager keys are type/id, not URL paths)

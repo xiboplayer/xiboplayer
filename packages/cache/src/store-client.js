@@ -57,12 +57,14 @@ export class StoreClient {
    * What the store already has of a file that should be downloaded.
    * @param {string} storeKey - Full key, e.g. 'player/api/v2/media/file/42.mp4'
    * @param {object} [wanted]
+   * @param {string} [wanted.md5] - MD5 given by the CMS; another version does not count as stored
    * @param {number} [wanted.chunkSize] - Size of the chunks about to be requested
    * @returns {Promise<{complete: boolean, chunks: Set<number>}>} chunks: those already stored
    */
-  async downloadState(storeKey, { chunkSize } = {}) {
+  async downloadState(storeKey, { md5, chunkSize } = {}) {
     const state = { complete: false, chunks: new Set() };
     const headers = {};
+    if (md5) headers['X-Store-MD5'] = md5;
     if (chunkSize) headers['X-Store-Chunk-Size'] = String(chunkSize);
     try {
       const head = await fetch(`/store/${storeKey}`, { method: 'HEAD', headers });

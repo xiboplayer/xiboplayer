@@ -11,6 +11,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Readable, pipeline } from 'node:stream';
@@ -517,6 +518,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   /** True when the store holds something else than the player is asking for. */
   function isOtherVersion(req, storeKey, info) {
+    const md5 = req.headers['x-store-md5'];
+    if (md5 && md5.toLowerCase() !== info.metadata?.md5?.toLowerCase()) return true;
+
     // Chunks of different sizes cannot be combined into one file
     const chunkSize = parseInt(req.headers['x-store-chunk-size'], 10);
     const storedSize = info.metadata?.chunkSize;
@@ -535,7 +539,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     if (store) {
       let info;
       try { info = store.has(storeKey); } catch (_) {}
-      if (info?.exists) {
+      if (info?.exists && isOtherVersion(req, storeKey, info)) {
+        logFile.info(`Changed on the CMS: ${storeKey}`);
+        // Fall through to CMS fetch (replaces the stored file)
+      } else if (info?.exists) {
         // Incomplete chunked files: serve available chunks from store.
         // The download manager is already fetching missing chunks — opening
         // a new CMS stream creates duplicate downloads competing for bandwidth (#283).
@@ -620,10 +627,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
       if (!response.body) { res.end(); return; }
 
-      // The CMS delivers: drop chunks that cannot be part of the new file
+      // The CMS delivers: drop chunks that cannot be part of the new file.
+      // A whole file is replaced in one step when the new one is complete.
       if (store) {
         const old = store.has(storeKey);
-        if (old.exists && isOtherVersion(req, storeKey, old)) store.delete(storeKey);
+        const chunks = old.chunked || req.headers['x-store-chunk-index'] !== undefined;
+        if (old.exists && chunks && isOtherVersion(req, storeKey, old)) store.delete(storeKey);
       }
 
       const fetchStream = Readable.fromWeb(response.body);
@@ -665,6 +674,11 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
           let bytesWritten = 0;
           let aborted = false;
+          // The last piece is sent after the commit, so that a client which has
+          // the whole file also finds it in the store.
+          let lastPiece = null;
+          // A widget asks for its media without naming the MD5: work it out
+          const hash = chunkIndex === undefined && !meta.md5 ? createHash('md5') : null;
 
           writeStream.on('error', (err) => {
             if (!aborted) logStore.error('Write stream error:', err.message);
@@ -684,8 +698,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           fetchStream.on('data', (chunk) => {
             if (aborted) return;
             bytesWritten += chunk.length;
+            hash?.update(chunk);
             writeStream.write(chunk);
-            res.write(chunk);
+            if (lastPiece) res.write(lastPiece);
+            lastPiece = chunk;
           });
 
           fetchStream.on('end', () => {
@@ -694,14 +710,13 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
               if (aborted) return;
               try {
                 if (chunkIndex === undefined) meta.size = bytesWritten;
+                if (hash) meta.md5 = hash.digest('hex');
                 commit(meta);
                 logStore.info(`Stored${chunkIndex !== undefined ? ` chunk ${chunkIndex}` : ''}: ${storeKey} (${bytesWritten} bytes)`);
               } catch (err) {
                 logStore.error('Commit error (non-fatal):', err.message);
               }
-              // Send HTTP response AFTER commit — ensures store.has() HEAD
-              // checks see the file immediately after the download completes.
-              res.end();
+              res.end(lastPiece ?? undefined);
               logFile.info(`${response.status} (${bytesWritten} bytes)`);
             });
           });
@@ -909,7 +924,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         const info = store.has(key);
         if (!info?.exists) {
           const mediaInfo = store.has(mediaKey);
-          if (mediaInfo?.exists) {
+          if (mediaInfo?.exists && !isOtherVersion(req, mediaKey, mediaInfo)) {
             logFile.info(`Dependencies fallback: ${key} → ${mediaKey}`);
             return serveFromStore(req, res, mediaKey);
           }
@@ -1107,8 +1122,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     const key = `${req.params.type}/${[req.params.splat].flat().join('/')}`;
     const contentType = req.headers['content-type'] || 'application/octet-stream';
-    store.put(key, req.body, { contentType, size: req.body.length });
-    logStore.info(`PUT: ${key} (${req.body.length} bytes)`);
+    // The player stores layouts again after reading them: same content, same version
+    const body = Buffer.from(req.body); // XML arrives as text
+    const current = store.getPath(key);
+    const md5 = current && fs.readFileSync(current).equals(body) ? store.getMetadata(key)?.md5 : null;
+    store.put(key, body, { contentType, size: body.length, md5 });
+    logStore.info(`PUT: ${key} (${body.length} bytes)`);
     res.json({ ok: true });
   });
 
