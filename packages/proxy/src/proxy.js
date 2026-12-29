@@ -25,6 +25,7 @@ import { openStream, readText, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
+import { commandLabel, parseCommand } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 
@@ -440,20 +441,17 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       logServer.warn('Shell command rejected (allowShellCommands: false)');
       return res.json({ success: false, reason: 'Shell commands disabled' });
     }
-    const { commandString } = req.body || {};
-    if (!commandString) return res.json({ success: false, reason: 'Empty command' });
+    const { cmd, reason } = parseCommand(req.body?.commandString);
+    if (!cmd) return res.json({ success: false, reason });
 
-    // Strip CMS type prefix (e.g., "shell|reboot" → "reboot")
-    const cmd = commandString.includes('|') ? commandString.split('|').slice(1).join('|') : commandString;
-    if (!cmd) return res.json({ success: false, reason: 'Empty command after prefix strip' });
-
-    logServer.info('[Shell] Executing:', cmd);
+    const label = commandLabel(cmd);
+    logServer.info('[Shell] Executing:', label);
     try {
       const { stdout, stderr } = await execPromise(cmd, { timeout: 30000 });
-      logServer.info('[Shell] OK:', stdout.trim());
+      logServer.info('[Shell] OK:', label);
       res.json({ success: true, stdout: stdout.trim(), stderr: stderr.trim() });
     } catch (error) {
-      logServer.error('[Shell] Failed:', error.message);
+      logServer.error('[Shell] Failed:', label, error.signal || `exit code ${error.code}`);
       res.json({ success: false, reason: error.message });
     }
   });
