@@ -62,6 +62,17 @@ describe('writeConfigFile', () => {
     expect(read(backup)).toEqual(CONFIG);
   });
 
+  it('does not touch the disk when nothing has changed', () => {
+    writeConfigFile(file, CONFIG);
+    const rename = vi.spyOn(fs, 'renameSync');
+    writeConfigFile(file, { ...CONFIG });
+    expect(rename).not.toHaveBeenCalled();
+    fs.writeFileSync(backup, '{'); // but it repairs either file
+    writeConfigFile(file, CONFIG);
+    expect(read(backup)).toEqual(CONFIG);
+    expect(rename).toHaveBeenCalledTimes(1);
+  });
+
   it('writes through a symbolic link', () => {
     const real = path.join(dir, 'real.json');
     fs.writeFileSync(real, '{}');
