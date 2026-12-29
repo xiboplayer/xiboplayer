@@ -20,6 +20,8 @@ import { createLogger } from '@xiboplayer/utils';
 
 const PING_INTERVAL = 30000;
 const PONG_TIMEOUT = 10000;
+// Followers hand over up to 300 log or proof-of-play records in one message
+const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 
 const log = createLogger('SyncRelay', 'INFO');
 
@@ -32,7 +34,7 @@ const log = createLogger('SyncRelay', 'INFO');
  * @returns {WebSocketServer} the wss instance (for testing / inspection)
  */
 export function attachSyncRelay(server, { secret } = {}) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
   // Group isolation: Map<groupName, Set<WebSocket>>
   const groups = new Map();
@@ -56,6 +58,9 @@ export function attachSyncRelay(server, { secret } = {}) {
     ws.isAlive = true;
     ws.syncGroup = null; // Set when client sends 'join'
 
+    // A bad or oversized frame: ws closes the connection itself
+    ws.on('error', (err) => log.warn(`Client ${addr}: ${err.message}`));
+
     ws.on('pong', () => {
       ws.isAlive = true;
     });
@@ -67,6 +72,7 @@ export function attachSyncRelay(server, { secret } = {}) {
       } catch {
         return; // Ignore non-JSON
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
 
       // Handle join: client declares its sync group and optional topology
       if (parsed.type === 'join') {
