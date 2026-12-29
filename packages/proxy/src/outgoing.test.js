@@ -12,6 +12,7 @@ import os from 'os';
 import path from 'path';
 import { createProxyApp } from './proxy.js';
 import { getLanIp } from './discovery.js';
+import { isForbiddenAddress } from './stream-fetch.js';
 
 const KEY = 'cms-key-marker';
 const TOKEN = 'token-marker';
@@ -174,7 +175,21 @@ describe('streams', () => {
     expect(otherSeen).toEqual([]);
   });
 
+  it('never come from another address of this machine', async () => {
+    const own = [{ address: '10.1.2.3' }, { address: 'fd00::5' }, { address: 'fe80::7' }];
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue({ eth0: own });
+    for (const address of ['10.1.2.3', '::ffff:10.1.2.3', 'fd00::5', 'fd00:0:0::5']) expect(isForbiddenAddress(address), address).toBe(true);
+    for (const address of ['10.1.2.4', '192.168.1.5', 'fd00::6', '203.0.113.9']) expect(isForbiddenAddress(address), address).toBe(false);
+    vi.restoreAllMocks();
+    if (!lanIp) return;
+    expect((await viaStream(`http://${lanIp}:${other.address().port}/a.m3u8`)).status).toBe(403);
+    expect(otherSeen).toEqual([]);
+  });
+
   describe.skipIf(!lanIp)('from the local network', () => {
+    // The only address a test can reach is one of this machine: pretend it is not
+    beforeEach(() => { vi.spyOn(os, 'networkInterfaces').mockReturnValue({}); });
+
     const at = (name) => `http://${lanIp}:${other.address().port}/live/${name}`;
 
     it('are passed on, with playlists rewritten', async () => {

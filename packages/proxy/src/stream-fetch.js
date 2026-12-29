@@ -13,6 +13,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream';
 import { text } from 'node:stream/consumers';
@@ -28,11 +29,17 @@ forbidden.addAddress('::', 'ipv6');
 forbidden.addAddress('::1', 'ipv6');
 forbidden.addSubnet('fe80::', 10, 'ipv6');
 
-/** This machine, a link-local address, or not an address at all. */
+const familyOf = (ip) => ({ 4: 'ipv4', 6: 'ipv6' }[net.isIP(ip)]);
+
+/** This machine (any of its addresses now), a link-local address, or not an address at all. */
 export function isForbiddenAddress(address) {
   const ip = address.split('%')[0]; // fe80::1%eth0
-  const family = net.isIP(ip);
-  return family === 0 || forbidden.check(ip, family === 6 ? 'ipv6' : 'ipv4');
+  const family = familyOf(ip);
+  if (!family || forbidden.check(ip, family)) return true;
+
+  const own = new net.BlockList();
+  for (const { address: ownIp } of Object.values(os.networkInterfaces()).flat()) own.addAddress(ownIp, familyOf(ownIp));
+  return own.check(ip, family);
 }
 
 function forbiddenError(host) {
