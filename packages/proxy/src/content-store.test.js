@@ -17,6 +17,7 @@ describe('ContentStore', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -215,6 +216,63 @@ describe('ContentStore', () => {
       next.commit({});
       next.abort();
       expect(fs.readFileSync(store.getPath(key), 'utf8')).toBe('y');
+    });
+  });
+
+  describe('damaged metadata', () => {
+    const key = 'player/api/v2/media/file/9.mp4';
+    const metaFile = () => path.join(tmpDir, key, 'meta.json');
+    const chunk = async (index, text, meta) => {
+      const handle = store.createTempWrite(key, index);
+      await new Promise((resolve) => { handle.writeStream.end(text, resolve); });
+      handle.commit({ numChunks: 3, md5: 'new', ...meta });
+    };
+
+    it.each(['', '{"numChunks":3,"si', '\0\0\0', 'null'])('%j counts as a missing file and can be replaced', async (content) => {
+      for (const i of [0, 1, 2]) await chunk(i, 'old', { md5: 'old' });
+      fs.writeFileSync(metaFile(), content);
+
+      expect(store.has(key)).toEqual({ exists: false, chunked: false, metadata: null });
+      expect(store.missingChunks(key)).toEqual([]);
+      expect(store.unmarkComplete(key)).toBe(false);
+      store.markComplete(key);
+      expect(() => store.list()).not.toThrow();
+
+      // The chunks left over are of an unknown version
+      await chunk(1, 'new');
+      expect(store.has(key)).toMatchObject({ exists: true, chunked: true, metadata: { md5: 'new' } });
+      expect(store.missingChunks(key)).toEqual([0, 2]);
+      await chunk(0, 'new');
+      expect(store.missingChunks(key)).toEqual([2]);
+    });
+
+    it('never appears by itself: metadata is replaced in one step', async () => {
+      await chunk(0, 'x');
+      const seen = [];
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        seen.push(JSON.parse(fs.readFileSync(metaFile(), 'utf8')).md5);
+        rename(from, to);
+      });
+      const write = vi.spyOn(fs, 'writeFileSync');
+      await chunk(1, 'x', { md5: 'newer' });
+      store.markComplete(key);
+      store.unmarkComplete(key);
+      store.put('other', Buffer.from('x'), {});
+      expect(seen.length).toBeGreaterThan(3);
+      expect(write.mock.calls.map(([file]) => file).filter((file) => !file.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('a file and its metadata change together when the disk is full', async () => {
+      const whole = 'player/api/v2/media/file/1.png';
+      store.put(whole, Buffer.from('old'), { md5: 'old' });
+      const handle = store.createTempWrite(whole, null);
+      await new Promise((resolve) => { handle.writeStream.end('changed', resolve); });
+      vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw new Error('no space left on device'); });
+      expect(() => handle.commit({ md5: 'new', size: 7 })).toThrow('no space');
+      vi.restoreAllMocks();
+      expect(fs.readFileSync(store.getPath(whole), 'utf8')).toBe('old');
+      expect(store.getMetadata(whole).md5).toBe('old');
     });
   });
 });
