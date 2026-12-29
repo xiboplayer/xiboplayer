@@ -306,6 +306,9 @@ export class PlayerCore extends EventEmitter {
     if (!this.collectionInterval) {
       const cachedReg = this._offlineCache.settings;
       if (cachedReg?.settings) {
+        // Apply the cached display settings (player area, log level, ...),
+        // so an offline start looks like the last online start
+        this.displaySettings?.applySettings(cachedReg.settings);
         this.setupCollectionInterval(cachedReg.settings);
         this._normalCollectInterval = this._currentCollectInterval;
         this._offlineRetrySeconds = 30;
