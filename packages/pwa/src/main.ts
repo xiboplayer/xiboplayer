@@ -17,6 +17,7 @@ import { FaultList } from '@xiboplayer/stats';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { startHeartbeat } from './heartbeat.js';
 import { LayoutStatus } from './layout-status.js';
+import { MousePointer } from './mouse-pointer.js';
 import { applyPlayerArea } from './player-area.js';
 import { limitScreenshot } from './screenshot-size.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
@@ -539,9 +540,11 @@ class PwaPlayer {
 
       // Size and position of the player from the display profile
       let appliedArea = '';
+      let pointer: MousePointer | null = null;
       this.displaySettings.on('settings-applied', () => {
         const container = document.getElementById('player-container');
         if (!container) return;
+        (pointer ??= new MousePointer(container)).apply(this.displaySettings.getSetting('enableMouse'));
         const area = this.displaySettings.getPlayerArea();
         applyPlayerArea(container, area);
         const key = JSON.stringify(area);

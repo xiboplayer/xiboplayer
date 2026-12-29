@@ -661,4 +661,15 @@ describe('DisplaySettings CMS profile', () => {
       expect(settings.getSetting('recordGeoLocation')).toBe(false);
     });
   });
+
+  describe('mouse', () => {
+    it('is left to the player unless the profile has the setting', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('enableMouse')).toBeNull();
+      settings.applySettings({ EnableMouse: '0' });
+      expect(settings.getSetting('enableMouse')).toBe(false);
+      settings.applySettings({ enableMouse: '1' });
+      expect(settings.getSetting('enableMouse')).toBe(true);
+    });
+  });
 });

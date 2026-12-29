@@ -95,6 +95,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `xmrCmsKey` | string | null | XMR authentication key |
 | `notifyCurrentLayout` | boolean | true | Tell the CMS about every layout change (`sendCurrentLayoutAsStatusUpdate`) |
 | `preventSleep` | boolean | true | Keep screen awake |
+| `enableMouse` | boolean | null | Show the mouse pointer (null: the player decides) |
 | `screenshotInterval` | number | 120 | Seconds between screenshots |
 | `screenshotSize` | number | 0 | Pixels of the largest side of a screenshot (0: size of the screen) |
 | `downloadStartWindow` | string | null | Download window start (HH:MM) |

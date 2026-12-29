@@ -17,6 +17,7 @@ export interface DisplaySettingsData {
   xmrCmsKey: string | null;
   notifyCurrentLayout: boolean;
   preventSleep: boolean;
+  enableMouse: boolean | null;
   screenshotInterval: number;
   screenshotSize: number;
   maxConcurrentDownloads: number | null;

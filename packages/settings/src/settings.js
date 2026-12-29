@@ -83,6 +83,7 @@ export class DisplaySettings extends EventEmitter {
 
       // Features
       preventSleep: true,
+      enableMouse: null, // null = the profile does not have the setting
       embeddedServerPort: 9696,
       screenshotInterval: 120, // seconds
       screenshotSize: 0, // pixels of the largest side, 0 = size of the screen
@@ -146,6 +147,7 @@ export class DisplaySettings extends EventEmitter {
 
     // Features
     this.settings.preventSleep = this.parseBoolean(settings.preventSleep || settings.PreventSleep, true);
+    this.settings.enableMouse = this.parseBoolean(settings.enableMouse ?? settings.EnableMouse, null);
     this.settings.embeddedServerPort = parseInt(settings.embeddedServerPort || settings.EmbeddedServerPort || this.settings.embeddedServerPort);
     this.settings.screenshotInterval = this.parseScreenshotInterval(settings);
     this.settings.screenshotSize = this.parseScreenshotSize(settings.screenShotSize ?? settings.ScreenShotSize);
