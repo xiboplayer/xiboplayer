@@ -7,6 +7,7 @@ export interface DisplaySettingsData {
   displayName: string;
   sizeX: number;
   sizeY: number;
+  playerArea: { width: number; height: number; left: number; top: number };
   statsEnabled: boolean;
   aggregationLevel: 'Individual' | 'Aggregate';
   logLevel: string;
@@ -24,6 +25,7 @@ export class DisplaySettings {
   getCollectInterval(): number;
   getDisplayName(): string;
   getDisplaySize(): { width: number; height: number };
+  getPlayerArea(): { left: number; top: number; width: number; height: number } | null;
   isStatsEnabled(): boolean;
   isInDownloadWindow(): boolean;
   shouldTakeScreenshot(lastScreenshot: Date | null): boolean;

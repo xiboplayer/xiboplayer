@@ -351,12 +351,23 @@ export class PlayerCore extends EventEmitter {
     if (!this.collectionInterval) {
       const cachedReg = this._offlineCache.settings;
       if (cachedReg?.settings) {
+        // Apply the cached display settings (player area, log level, ...),
+        // so an offline start looks like the last online start
+        this.displaySettings?.applySettings(cachedReg.settings);
         this.setupCollectionInterval(cachedReg.settings);
         this._normalCollectInterval = this._currentCollectInterval;
         this._offlineRetrySeconds = 30;
         this._setCollectionTimer(this._offlineRetrySeconds);
         log.info(`Offline: retry in ${this._offlineRetrySeconds}s`);
       }
+    }
+
+    // Restore the cached file list before any layout is prepared, so the platform
+    // layer can map file IDs to stored names (55 → 55.mp4) without the CMS
+    const cachedRequired = this._offlineCache.requiredFiles;
+    const cachedFiles = cachedRequired?.files || cachedRequired;
+    if (Array.isArray(cachedFiles)) {
+      this.emit(E.FILES_RESTORED, cachedFiles);
     }
 
     // Load cached schedule and apply it

@@ -90,3 +90,65 @@ export function deleteByIds(db, storeName, ids) {
     tx.onerror = () => reject(new Error(`Delete failed: ${tx.error}`));
   });
 }
+
+/**
+ * Count records in an IndexedDB index that match a key or key range.
+ * @param {IDBDatabase} db - IndexedDB database instance
+ * @param {string} storeName - Object store name
+ * @param {string} indexName - Index name
+ * @param {any} value - Key or IDBKeyRange to count
+ * @returns {Promise<number>}
+ */
+export function countByIndex(db, storeName, indexName, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([storeName], 'readonly');
+    const request = tx.objectStore(storeName).index(indexName).count(value);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(new Error(`Index count failed: ${request.error}`));
+  });
+}
+
+/**
+ * Keep at most `maxEntries` records in an object store by deleting the
+ * oldest ones. Intended for auto-increment stores, where primary key order
+ * equals insertion order. Deletes with a single key range, so trimming a
+ * large backlog does not issue one request per record.
+ * @param {IDBDatabase} db - IndexedDB database instance
+ * @param {string} storeName - Object store name
+ * @param {number} maxEntries - Number of newest records to keep
+ * @returns {Promise<number>} Number of deleted records
+ */
+export function trimOldest(db, storeName, maxEntries) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([storeName], 'readwrite');
+    const store = tx.objectStore(storeName);
+    let excess = 0;
+
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      excess = Math.max(0, countReq.result - Math.max(0, maxEntries));
+      if (excess === 0) return;
+
+      // Skip the `excess` oldest keys; the cursor then points at the
+      // oldest record to keep. Everything below that key is deleted.
+      let skipped = false;
+      const cursorReq = store.openKeyCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!skipped) {
+          skipped = true;
+          if (cursor) cursor.advance(excess);
+          return;
+        }
+        if (cursor) {
+          store.delete(IDBKeyRange.upperBound(cursor.key, true));
+        } else {
+          store.clear();
+        }
+      };
+    };
+
+    tx.oncomplete = () => resolve(excess);
+    tx.onerror = () => reject(new Error(`Trim failed: ${tx.error}`));
+  });
+}

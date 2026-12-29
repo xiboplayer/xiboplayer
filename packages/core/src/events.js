@@ -28,6 +28,7 @@ export const CORE_EVENTS = Object.freeze({
 
   // Downloads
   FILES_RECEIVED: 'files-received',
+  FILES_RESTORED: 'files-restored',
   DOWNLOAD_REQUEST: 'download-request',
 
   // Overlay

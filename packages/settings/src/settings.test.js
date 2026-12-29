@@ -255,6 +255,28 @@ describe('DisplaySettings', () => {
         vi.useRealTimers();
       });
 
+      it('should treat equal start and end (CMS default 00:00 - 00:00) as always allowed', () => {
+        settings.applySettings({
+          downloadStartWindow: '00:00',
+          downloadEndWindow: '00:00'
+        });
+
+        vi.useFakeTimers();
+        for (const hour of [0, 6, 12, 23]) {
+          vi.setSystemTime(new Date(2026, 0, 15, hour, 30, 0));
+          expect(settings.isInDownloadWindow()).toBe(true);
+        }
+
+        settings.applySettings({
+          downloadStartWindow: '14:00',
+          downloadEndWindow: '14:00'
+        });
+        vi.setSystemTime(new Date(2026, 0, 15, 9, 0, 0));
+        expect(settings.isInDownloadWindow()).toBe(true);
+
+        vi.useRealTimers();
+      });
+
       it('should handle invalid time window gracefully', () => {
         settings.applySettings({
           downloadStartWindow: 'invalid',
@@ -291,6 +313,15 @@ describe('DisplaySettings', () => {
 
     describe('getNextDownloadWindow', () => {
       it('should return null if no download window configured', () => {
+        expect(settings.getNextDownloadWindow()).toBeNull();
+      });
+
+      it('should return null when start equals end (always allowed)', () => {
+        settings.applySettings({
+          downloadStartWindow: '00:00',
+          downloadEndWindow: '00:00'
+        });
+
         expect(settings.getNextDownloadWindow()).toBeNull();
       });
 
@@ -339,6 +370,33 @@ describe('DisplaySettings', () => {
 
         expect(settings.getNextDownloadWindow()).toBeNull();
       });
+    });
+  });
+
+  describe('screenshot interval from CMS display profile', () => {
+    it('should disable screenshots when screenShotRequestInterval is 0 (CMS default)', () => {
+      settings.applySettings({ screenShotRequestInterval: '0' });
+
+      expect(settings.getSetting('screenshotInterval')).toBe(0);
+      expect(settings.shouldTakeScreenshot(null)).toBe(false);
+    });
+
+    it('should convert screenShotRequestInterval from minutes to seconds', () => {
+      settings.applySettings({ screenShotRequestInterval: '5' });
+
+      expect(settings.getSetting('screenshotInterval')).toBe(300);
+    });
+
+    it('should prefer screenShotRequestInterval over screenshotInterval', () => {
+      settings.applySettings({ screenShotRequestInterval: '0', screenshotInterval: '180' });
+
+      expect(settings.getSetting('screenshotInterval')).toBe(0);
+    });
+
+    it('should keep the legacy screenshotInterval (seconds) when the CMS key is absent', () => {
+      settings.applySettings({ screenshotInterval: '180' });
+
+      expect(settings.getSetting('screenshotInterval')).toBe(180);
     });
   });
 
@@ -478,5 +536,55 @@ describe('DisplaySettings', () => {
         expect(settings.settings.logLevel).toBe(level);
       }
     });
+  });
+});
+
+describe('DisplaySettings player area', () => {
+  let settings;
+
+  beforeEach(() => {
+    settings = new DisplaySettings();
+  });
+
+  it('is the full window by default', () => {
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('is the full window for the CMS default of 0', () => {
+    settings.applySettings({ sizeX: '0', sizeY: '0', offsetX: '0', offsetY: '0' });
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('is the full window when the profile has no size', () => {
+    settings.applySettings({ collectInterval: '300' });
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('returns size and offset from the profile', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '216', offsetX: '0', offsetY: '0' });
+    expect(settings.getPlayerArea()).toEqual({ left: 0, top: 0, width: 384, height: 216 });
+  });
+
+  it('accepts CamelCase keys and numbers', () => {
+    settings.applySettings({ SizeX: 576, SizeY: 432, OffsetX: 100, OffsetY: 50 });
+    expect(settings.getPlayerArea()).toEqual({ left: 100, top: 50, width: 576, height: 432 });
+  });
+
+  it('keeps a width or height of 0 as full window in that direction', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '0' });
+    expect(settings.getPlayerArea()).toEqual({ left: 0, top: 0, width: 384, height: 0 });
+  });
+
+  it('follows profile changes back to the full window', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '216' });
+    settings.applySettings({ sizeX: '0', sizeY: '0' });
+    expect(settings.getPlayerArea()).toBeNull();
+  });
+
+  it('does not change sizeX/sizeY', () => {
+    settings.applySettings({ sizeX: '384', sizeY: '216' });
+    expect(settings.settings.sizeX).toBe(384);
+    expect(settings.settings.sizeY).toBe(216);
+    expect(new DisplaySettings().settings.sizeX).toBe(1920);
   });
 });

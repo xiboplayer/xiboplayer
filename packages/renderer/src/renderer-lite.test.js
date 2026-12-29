@@ -1309,6 +1309,104 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('Rescale after resize', () => {
+    // jsdom has no layout engine: stub the sizes the renderer reads
+    const setSize = (el, width, height) => {
+      Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => width });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => height });
+    };
+    const xlf = `
+      <layout width="1920" height="1080">
+        <region id="r1" width="1920" height="1080" top="0" left="0">
+          <media id="m1" type="clock" duration="10"><options></options></media>
+        </region>
+        <region id="r2" width="960" height="540" top="0" left="0">
+          <media id="m2" type="webpage" duration="10">
+            <options><uri>https%3A%2F%2Fexample.com</uri><modeId>1</modeId></options>
+          </media>
+        </region>
+      </layout>
+    `;
+
+    it('reloads widget iframes that loaded at another size', async () => {
+      await renderer.preloadLayout(xlf, 42);
+      const iframe = container.querySelector('#preload_region_42_r1 iframe');
+      const src = iframe.getAttribute('src');
+
+      // Loaded while the window was tiny (no display connected)
+      setSize(iframe, 38, 21);
+      iframe.dispatchEvent(new Event('load'));
+      const setAttribute = vi.spyOn(iframe, 'setAttribute');
+
+      setSize(iframe, 1920, 1080);
+      renderer._reloadResizedWidgets(container);
+
+      expect(setAttribute).toHaveBeenCalledWith('src', src);
+    });
+
+    it('leaves widget iframes alone when their size is unchanged', async () => {
+      await renderer.preloadLayout(xlf, 42);
+      const iframe = container.querySelector('#preload_region_42_r1 iframe');
+      setSize(iframe, 1920, 1080);
+      iframe.dispatchEvent(new Event('load'));
+      const setAttribute = vi.spyOn(iframe, 'setAttribute');
+
+      renderer._reloadResizedWidgets(container);
+
+      expect(setAttribute).not.toHaveBeenCalled();
+    });
+
+    it('does not reload webpage widgets (external pages handle resize themselves)', async () => {
+      await renderer.preloadLayout(xlf, 42);
+      const iframe = container.querySelector('#preload_region_42_r2 iframe');
+      setSize(iframe, 38, 21);
+      iframe.dispatchEvent(new Event('load'));
+      const setAttribute = vi.spyOn(iframe, 'setAttribute');
+
+      setSize(iframe, 960, 540);
+      renderer._reloadResizedWidgets(container);
+
+      expect(iframe.hasAttribute('data-reload-on-resize')).toBe(false);
+      expect(setAttribute).not.toHaveBeenCalled();
+    });
+
+    it('applies the current scale to a layout preloaded at another size', async () => {
+      setSize(container, 38, 21);
+      await renderer.preloadLayout(xlf, 42);
+      const iframe = container.querySelector('#preload_region_42_r1 iframe');
+      setSize(iframe, 37, 21);
+      iframe.dispatchEvent(new Event('load'));
+      const setAttribute = vi.spyOn(iframe, 'setAttribute');
+
+      setSize(container, 1920, 1080);
+      setSize(iframe, 1920, 1080);
+      renderer.showLayout(42);
+
+      const region = renderer.regions.get('r1');
+      expect(region.element.style.width).toBe('1920px');
+      expect(region.element.style.height).toBe('1080px');
+      expect(region.width).toBe(1920);
+      expect(setAttribute).toHaveBeenCalledWith('src', expect.any(String));
+    });
+
+    it('rescales regions and reloads widgets when the container is resized', async () => {
+      setSize(container, 1920, 1080);
+      await renderer.preloadLayout(xlf, 42);
+      renderer.showLayout(42);
+      const iframe = container.querySelector('#preload_region_42_r1 iframe');
+      setSize(iframe, 1920, 1080);
+      iframe.dispatchEvent(new Event('load'));
+      const setAttribute = vi.spyOn(iframe, 'setAttribute');
+
+      setSize(container, 960, 540);
+      setSize(iframe, 960, 540);
+      renderer._onContainerResize();
+
+      expect(renderer.regions.get('r1').element.style.width).toBe('960px');
+      expect(setAttribute).toHaveBeenCalledWith('src', expect.any(String));
+    });
+  });
+
   describe('Layout Replay Optimization', () => {
     it('should detect same layout and reuse elements', async () => {
       const xlf = `
