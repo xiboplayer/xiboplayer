@@ -21,17 +21,12 @@ import cors from 'cors';
 const execPromise = promisify(exec);
 import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
 import { ContentStore } from './content-store.js';
+import { openStream, readText, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
-import { isLocalPlayerRequest, requireLocalPlayer } from './local-access.js';
-
-// Routes that read or change the player itself: only its own page and the launcher.
-const CONTROL_ROUTES = [
-  '/config', '/quit', '/heartbeat', '/shell-command', '/auth-token', '/system/advertise-sync',
-  '/store/delete', '/store/mark-complete', '/store/unmark-complete',
-];
+import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
 // the launcher and is changed by editing the file.
@@ -45,6 +40,16 @@ function parseRange(rangeHeader, totalSize) {
   const start = parseInt(parts[0], 10);
   const end = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
   return { start, end };
+}
+
+/** Origin of an http(s) address, or null. */
+function httpOrigin(url) {
+  try {
+    const { protocol, origin } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? origin : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 /** Redact sensitive query params (serverKey, hardwareKey, X-Amz-*) from URLs for logging */
@@ -200,8 +205,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   if (onLog) registerLogSink(onLog);
 
   // Before CORS, so that a refused caller gets no cross-origin permission either
-  app.use(CONTROL_ROUTES, requireLocalPlayer);
-  app.put('/store/{*splat}', requireLocalPlayer);
+  app.use(requireLocalPlayer);
 
   app.use(cors({
     origin: '*',
@@ -320,6 +324,15 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       const cmsUrl = req.query.cms;
       if (!cmsUrl) return res.status(400).json({ error: 'Missing cms parameter' });
 
+      const origin = httpOrigin(cmsUrl);
+      if (!origin) return res.status(400).json({ error: 'Invalid cms parameter' });
+      // Not known yet when only the browser remembers the CMS (webOS)
+      const configured = currentPwaConfig?.cmsUrl;
+      if (configured && origin !== httpOrigin(configured)) {
+        logProxy.warn(`Refused XMDS call to ${origin}: not the configured CMS`);
+        return res.status(403).json({ error: 'Not the configured CMS' });
+      }
+
       const queryParams = new URLSearchParams(req.query);
       queryParams.delete('cms');
       const queryString = queryParams.toString();
@@ -331,6 +344,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         'Content-Type': req.headers['content-type'] || 'text/xml; charset=utf-8',
         'User-Agent': `XiboPlayer/${appVersion}`,
       };
+      headers[FORWARDED_HEADER] = '1';
       if (req.headers['soapaction']) headers['SOAPAction'] = req.headers['soapaction'];
 
       const response = await fetch(xmdsUrl, {
@@ -590,6 +604,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     logFile.info(`Cache miss: ${storeKey} → GET ${redactUrl(fullUrl)}`);
 
     const headers = { 'User-Agent': `XiboPlayer/${appVersion}` };
+    headers[FORWARDED_HEADER] = '1';
     if (_bearerToken) headers['Authorization'] = `Bearer ${_bearerToken}`;
     if (req.headers.range) {
       headers['Range'] = req.headers.range;
@@ -971,44 +986,47 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // HLS.js inside CMS widget iframes can fetch m3u8/ts without CORS.
   const logStream = createLogger('StreamProxy', 'INFO');
   app.get('/stream-proxy', async (req, res) => {
-    const url = req.query.url;
-    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+    const { url } = req.query;
+    if (!url || !httpOrigin(url)) {
       return res.status(400).json({ error: 'Missing or invalid url parameter' });
     }
     try {
-      const response = await fetch(url, {
-        headers: { 'User-Agent': req.headers['user-agent'] || 'XiboPlayer/1.0' },
-      });
-      if (!response.ok) {
-        logStream.warn(`${response.status} ${url}`);
-        return res.status(response.status).end();
+      const headers = { 'User-Agent': req.headers['user-agent'] || 'XiboPlayer/1.0', [FORWARDED_HEADER]: '1' };
+      const { response, url: finalUrl } = await openStream(url, headers);
+      if (response.statusCode !== 200) {
+        response.destroy();
+        logStream.warn(`${response.statusCode} ${url}`);
+        return res.status(response.statusCode).end();
       }
-      const contentType = response.headers.get('content-type');
-      if (contentType) res.setHeader('Content-Type', contentType);
+      const contentType = streamType(response.headers['content-type'], finalUrl);
+      if (!contentType) {
+        response.destroy();
+        logStream.warn(`Not a media type (${response.headers['content-type']}): ${url}`);
+        return res.status(415).json({ error: 'Not a media stream' });
+      }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Access-Control-Allow-Origin', '*');
 
       // For m3u8 manifests, rewrite segment URLs to also go through the proxy
-      if (contentType?.includes('mpegurl') || url.endsWith('.m3u8')) {
-        const text = await response.text();
-        const baseUrl = url.substring(0, url.lastIndexOf('/') + 1);
-        const rewritten = text.replace(/^(?!#)(\S+)/gm, (line) => {
-          if (line.startsWith('http://') || line.startsWith('https://')) {
-            return '/stream-proxy?url=' + encodeURIComponent(line);
-          }
-          return '/stream-proxy?url=' + encodeURIComponent(baseUrl + line);
-        });
+      if (/mpegurl/i.test(contentType) || finalUrl.pathname.endsWith('.m3u8')) {
+        const text = await readText(response);
+        const rewritten = text.replace(/^(?!#)(\S+)/gm,
+          (line) => `/stream-proxy?url=${encodeURIComponent(new URL(line, finalUrl).href)}`);
         return res.send(rewritten);
       }
 
       // Binary segments — pipe directly
-      pipeline(Readable.fromWeb(response.body), res, (err) => {
+      const encoding = response.headers['content-encoding'];
+      if (encoding) res.setHeader('Content-Encoding', encoding);
+      pipeline(response, res, (err) => {
         if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
           logStream.error(`Stream error: ${err.message}`);
         }
       });
     } catch (err) {
       logStream.error(`Fetch failed: ${url} — ${err.message}`);
-      res.status(502).json({ error: err.message });
+      res.status(err.code === 'FORBIDDEN_ADDRESS' ? 403 : 502).json({ error: err.message });
     }
   });
 
@@ -1029,7 +1047,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     try {
       const fetchOptions = {
         method: req.method,
-        headers: { ...req.headers, host: new URL(cmsUrl).host },
+        headers: { ...req.headers, host: new URL(cmsUrl).host, [FORWARDED_HEADER]: '1' },
       };
       // Forward request body for POST/PUT
       if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.body) {
@@ -1238,16 +1256,16 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
    * POST /config changes are picked up without restarting the server.
    */
   let _cachedIndexHtml = null;
-  function sendIndexHtml(req, res) {
+  function sendIndexHtml(res) {
     if (!_cachedIndexHtml) {
       const indexPath = path.join(pwaPath, 'index.html');
       _cachedIndexHtml = fs.readFileSync(indexPath, 'utf8');
     }
-    // The configuration holds credentials: only the player's own page gets it
-    const cmsConfigScript = isLocalPlayerRequest(req) ? buildConfigScript() : '';
+    const cmsConfigScript = buildConfigScript();
     if (!cmsConfigScript) {
       return res.type('html').send(_cachedIndexHtml);
     }
+    // The configuration holds credentials
     res.setHeader('Cache-Control', 'no-store');
     res.removeHeader('Access-Control-Allow-Origin');
     // Insert before the first <script> tag, or before </head> if no scripts
@@ -1262,8 +1280,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // Always serve index.html through sendIndexHtml so config injection
   // works dynamically (POST /config can enable it at runtime).
-  app.get('/player/', (req, res) => sendIndexHtml(req, res));
-  app.get('/player/index.html', (req, res) => sendIndexHtml(req, res));
+  app.get('/player/', (req, res) => sendIndexHtml(res));
+  app.get('/player/index.html', (req, res) => sendIndexHtml(res));
 
   // ─── Serve PWA static files ────────────────────────────────────────
   app.use('/player', express.static(pwaPath, {
@@ -1286,7 +1304,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const segments = req.params.splat;
     const last = segments[segments.length - 1] || '';
     if (path.extname(last)) return next();
-    sendIndexHtml(req, res);
+    sendIndexHtml(res);
   });
 
   return app;

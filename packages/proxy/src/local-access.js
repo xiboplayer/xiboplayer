@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
 /**
- * Access rule for the routes that read or change the player itself.
+ * Access rule for the local HTTP server.
  *
  * The server can listen on the network (a sync lead must be reachable by its
  * followers), and pages shown in a layout run next to the player page. Only
- * the player page and the launcher, both on this machine, may use these routes.
+ * the player page and the launcher, both on this machine, may use it over HTTP.
+ * Followers need the /sync WebSocket only, which has its own check.
  */
+
+import { PLAYER_API } from '@xiboplayer/utils';
 
 function isLoopbackAddress(address) {
   const ip = (address || '').replace(/^::ffff:/i, '');
@@ -26,8 +29,22 @@ export function isLocalPlayerRequest(req) {
   return !origin || origin.toLowerCase() === `http://${host}`;
 }
 
-/** Express middleware: 403 unless the request passes isLocalPlayerRequest(). */
+/** Set on every request this server makes, so that it never serves itself. */
+export const FORWARDED_HEADER = 'x-xiboplayer-forwarded';
+
+/**
+ * Started by another site: an image, a frame, a link. Browsers send no Origin
+ * with those. Opening the player page itself is fine: packaged apps show it in
+ * a frame, and the other site cannot look inside.
+ */
+function isStartedElsewhere(req) {
+  if (!['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return false;
+  const isPage = /^\/(player(\/|$)|$)/.test(req.path) && !req.path.startsWith(`${PLAYER_API}/`);
+  return !(isPage && req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate');
+}
+
+/** Express middleware: 403 for everyone but the player page and tools on this machine. */
 export function requireLocalPlayer(req, res, next) {
-  if (isLocalPlayerRequest(req)) return next();
+  if (isLocalPlayerRequest(req) && !isStartedElsewhere(req) && !(FORWARDED_HEADER in req.headers)) return next();
   res.status(403).json({ error: 'Only available to the player on this machine' });
 }

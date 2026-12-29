@@ -150,7 +150,7 @@ describe('any other caller', () => {
   it.skipIf(!lanIp)('on the network is refused too', async () => {
     const Host = `${lanIp}:${port}`;
     const page = await send('GET', '/player/', { address: lanIp, headers: { Host } });
-    expect(page.status).toBe(200);
+    expect(page.status).toBe(403);
     expect(page.text).not.toContain(KEY);
     const res = await send('POST', '/config', { address: lanIp, headers: { Host }, body: { cmsUrl: 'https://other.example' } });
     expect(res.status).toBe(403);
