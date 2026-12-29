@@ -198,6 +198,40 @@ describe('CacheAnalyzer', () => {
     });
   });
 
+  describe('files as the local server lists them', () => {
+    const API = 'player/api/v2';
+    const setStored = (keys) => mockCache.list.mockResolvedValue(keys.map((key) => {
+      const parts = key.split('/');
+      return { key, id: parts.pop(), type: parts.join('/'), size: 1000, cachedAt: 100 };
+    }));
+    const requiredFiles = [
+      { id: '42', type: 'media', saveAs: '42.mp4', path: `/${API}/media/file/42.mp4?X-Amz-Expires=1` },
+      { id: '43', type: 'media', saveAs: null, path: `/${API}/media/43` },
+      { id: '100', type: 'layout', saveAs: null, path: `/${API}/layouts/100` },
+      { id: '7', type: 'dataset', saveAs: null, path: `/${API}/datasets/7/data` },
+      { id: '3', type: 'static', saveAs: 'fonts.css', path: `/${API}/dependencies/fonts.css` },
+    ];
+    const needed = [
+      `${API}/media/file/42.mp4`, `${API}/media/43`, `${API}/layouts/100`, `${API}/datasets/7/data`,
+      `${API}/dependencies/fonts.css`, `${API}/dependencies/Aileron.otf`, `${API}/media/file/fonts.css`,
+      `${API}/widgets/100/5/9`,
+    ];
+
+    it('never counts a needed file as orphaned', async () => {
+      setStored(needed);
+      const report = await analyzer.analyze(requiredFiles);
+      expect(report.orphaned).toEqual([]);
+      expect(report.files.required).toBe(needed.length);
+    });
+
+    it('finds the files nothing refers to', async () => {
+      const unused = [`${API}/media/file/4.mp4`, `${API}/media/file/420.mp4`, `${API}/layouts/99`, `${API}/widgets/99/5/9`, `${API}/datasets/8/data`];
+      setStored([...needed, ...unused]);
+      const report = await analyzer.analyze(requiredFiles);
+      expect(report.orphaned.map((f) => `${f.type}/${f.id}`).sort()).toEqual([...unused].sort());
+    });
+  });
+
   describe('eviction', () => {
     it('should evict orphaned files when storage exceeds threshold', async () => {
       mockCache._addFile({ id: 'old', type: 'media', size: 500, cachedAt: 1000 });
