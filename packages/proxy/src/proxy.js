@@ -18,11 +18,12 @@ import express from 'express';
 import cors from 'cors';
 
 const execPromise = promisify(exec);
-import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId } from '@xiboplayer/utils';
+import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
 import { ContentStore } from './content-store.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
+import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { isLocalPlayerRequest, requireLocalPlayer } from './local-access.js';
 
 // Routes that read or change the player itself: only its own page and the launcher.
@@ -177,6 +178,17 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // Scoped per app instance so each proxy has its own token.
   let _bearerToken = null;
 
+  // Restores a damaged config.json. The shell could not read it either and
+  // passed its defaults: use the recovered settings instead.
+  const stored = configFilePath ? loadConfigFile(configFilePath) : null;
+  if (stored?.source === 'backup' && stored.config.cmsUrl && !pwaConfig?.cmsUrl) {
+    pwaConfig = {
+      ...pwaConfig,
+      ...extractPwaConfig(stored.config, ['autoLaunch', 'browser', 'extraBrowserFlags']),
+      cmsId: computeCmsId(stored.config.cmsUrl),
+    };
+  }
+
   // Override Player API base path if configured (before registering routes)
   if (pwaConfig?.playerApiBase) {
     setPlayerApi(pwaConfig.playerApiBase);
@@ -238,12 +250,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // Using currentPwaConfig ensures keys that originated from shell defaults
     // (e.g. controls, logLevel) are persisted even if they were never in the file.
     if (configFilePath) {
-      fs.mkdirSync(path.dirname(configFilePath), { recursive: true });
-      let existing = {};
-      try { existing = JSON.parse(fs.readFileSync(configFilePath, 'utf8')); } catch (_) {}
-      const merged = { ...existing, ...currentPwaConfig };
-      fs.writeFileSync(configFilePath, JSON.stringify(merged, null, 2));
-      logConfig.info(`Wrote config.json: ${configFilePath}`);
+      const merged = { ...loadConfigFile(configFilePath).config, ...currentPwaConfig };
+      if (merged.cmsUrl) {
+        writeConfigFile(configFilePath, merged);
+        logConfig.info(`Wrote config.json: ${configFilePath}`);
+      } else {
+        // At the next start this file would mean "not configured"
+        logConfig.warn('config.json not written: no CMS URL known');
+      }
     }
 
     res.json({ ok: true });
