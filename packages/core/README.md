@@ -208,6 +208,7 @@ OFFLINE FALLBACK:
 | `collection-error` | `(error)` | CMS communication failed |
 | `register-complete` | `(regResult)` | RegisterDisplay succeeded |
 | `files-received` | `(files)` | RequiredFiles call succeeded |
+| `files-restored` | `(files)` | Cached RequiredFiles restored for offline playback |
 | `schedule-received` | `(schedule)` | Schedule call succeeded |
 | `download-request` | `(layoutOrder, files)` | Download needed files in layout priority order |
 | `layout-prepare-request` | `(layoutId)` | Next layout ready for rendering |
