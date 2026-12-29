@@ -1142,7 +1142,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   function buildConfigScript() {
     if (!currentPwaConfig || !Object.keys(currentPwaConfig).length) return '';
 
-    const configJson = JSON.stringify(currentPwaConfig);
+    // Inside a <script>, a value must not be able to close the tag
+    const configJson = JSON.stringify(currentPwaConfig).replace(/</g, '\\u003c');
     return `<script>
 (function(){
   try {
@@ -1194,9 +1195,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // Insert before the first <script> tag, or before </head> if no scripts
     let injected;
     if (_cachedIndexHtml.includes('<script')) {
-      injected = _cachedIndexHtml.replace('<script', cmsConfigScript + '<script');
+      injected = _cachedIndexHtml.replace('<script', () => cmsConfigScript + '<script');
     } else {
-      injected = _cachedIndexHtml.replace('</head>', cmsConfigScript + '</head>');
+      injected = _cachedIndexHtml.replace('</head>', () => cmsConfigScript + '</head>');
     }
     res.type('html').send(injected);
   }

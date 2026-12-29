@@ -182,3 +182,15 @@ describe('sync followers', () => {
     wss.close();
   });
 });
+
+describe('configuration embedded in the player page', () => {
+  it('survives values that are special in HTML and in replace()', async () => {
+    const displayName = '</script><b>$& $\' \u2028 <!--';
+    await send('POST', '/config', { headers: own(), body: { cmsUrl: 'https://cms.example.com', displayName } });
+    const { text } = await send('GET', '/player/');
+    const script = text.slice(text.indexOf('<script>') + 8, text.indexOf('</script>'));
+    const json = script.match(/var injected = ([^\n]*);\n/)[1];
+    expect(JSON.parse(json).displayName).toBe(displayName);
+    expect(text).toContain('</script><script>1</script></head></html>');
+  });
+});
