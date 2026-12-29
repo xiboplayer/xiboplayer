@@ -77,6 +77,9 @@ export class DisplaySettings extends EventEmitter {
       xmrWebSocketAddress: null,
       xmrCmsKey: null,
 
+      // Tell the CMS about every layout change, not only at each collection
+      notifyCurrentLayout: true,
+
       // Features
       preventSleep: true,
       embeddedServerPort: 9696,
@@ -136,6 +139,8 @@ export class DisplaySettings extends EventEmitter {
     this.settings.xmrNetworkAddress = settings.xmrNetworkAddress || settings.XmrNetworkAddress || this.settings.xmrNetworkAddress;
     this.settings.xmrWebSocketAddress = settings.xmrWebSocketAddress || settings.XmrWebSocketAddress || this.settings.xmrWebSocketAddress;
     this.settings.xmrCmsKey = settings.xmrCmsKey || settings.XmrCmsKey || this.settings.xmrCmsKey;
+
+    this.settings.notifyCurrentLayout = this.parseBoolean(settings.sendCurrentLayoutAsStatusUpdate ?? settings.SendCurrentLayoutAsStatusUpdate, true);
 
     // Features
     this.settings.preventSleep = this.parseBoolean(settings.preventSleep || settings.PreventSleep, true);

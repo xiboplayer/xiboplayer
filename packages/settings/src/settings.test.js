@@ -639,4 +639,15 @@ describe('DisplaySettings CMS profile', () => {
       expect(settings.getSetting('screenshotSize')).toBe(0);
     });
   });
+
+  describe('notify current layout', () => {
+    it('is on unless the CMS turns it off', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('notifyCurrentLayout')).toBe(true);
+      settings.applySettings({ sendCurrentLayoutAsStatusUpdate: '0' });
+      expect(settings.getSetting('notifyCurrentLayout')).toBe(false);
+      settings.applySettings({ SendCurrentLayoutAsStatusUpdate: '1' });
+      expect(settings.getSetting('notifyCurrentLayout')).toBe(true);
+    });
+  });
 });

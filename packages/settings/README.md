@@ -92,6 +92,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `xmrNetworkAddress` | string | null | XMR network address |
 | `xmrWebSocketAddress` | string | null | XMR WebSocket URL |
 | `xmrCmsKey` | string | null | XMR authentication key |
+| `notifyCurrentLayout` | boolean | true | Tell the CMS about every layout change (`sendCurrentLayoutAsStatusUpdate`) |
 | `preventSleep` | boolean | true | Keep screen awake |
 | `screenshotInterval` | number | 120 | Seconds between screenshots |
 | `screenshotSize` | number | 0 | Pixels of the largest side of a screenshot (0: size of the screen) |

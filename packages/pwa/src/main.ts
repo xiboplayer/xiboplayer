@@ -16,6 +16,7 @@ import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { FaultList } from '@xiboplayer/stats';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { startHeartbeat } from './heartbeat.js';
+import { LayoutStatus } from './layout-status.js';
 import { applyPlayerArea } from './player-area.js';
 import { limitScreenshot } from './screenshot-size.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
@@ -65,6 +66,10 @@ class PwaPlayer {
   private statsCollector: any = null;
   private logReporter: any = null;
   private faults = new FaultList();
+  private layoutStatus = new LayoutStatus(
+    (layoutId) => { this.core.notifyLayoutStatus(layoutId); },
+    () => this.displaySettings?.getSetting('notifyCurrentLayout') !== false,
+  );
   private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
   private displaySettings: any = null;
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
@@ -696,6 +701,7 @@ class PwaPlayer {
       }
 
       const layoutId = this.core.getCurrentLayoutId();
+      if (!this.core.isInOfflineMode()) this.layoutStatus.collected(layoutId);
       if (layoutId) {
         this.updateStatus(`Playing layout ${layoutId}`);
       } else if (this.preparingLayoutId) {
@@ -1826,6 +1832,7 @@ class PwaPlayer {
       this.updateStatus(`Playing layout ${layoutId}`);
 
       this.core.setCurrentLayout(layoutId);
+      this.layoutStatus.layoutStarted(layoutId);
 
       // #236: layout-tag → sync-group bridge. Inspect the incoming
       // layout's <tags> for xp-sync-group:NAME and debounce a
@@ -1880,9 +1887,6 @@ class PwaPlayer {
         log.debug(`Layout ${layoutId} ended but ${this.preparingLayoutId} being prepared, skipping advance`);
         return;
       }
-
-      // Report to CMS
-      this.core.notifyLayoutStatus(layoutId);
 
       // Clear current layout to allow replay/advance
       this.core.clearCurrentLayout();

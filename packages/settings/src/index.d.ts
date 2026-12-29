@@ -14,6 +14,7 @@ export interface DisplaySettingsData {
   xmrNetworkAddress: string | null;
   xmrWebSocketAddress: string | null;
   xmrCmsKey: string | null;
+  notifyCurrentLayout: boolean;
   preventSleep: boolean;
   screenshotInterval: number;
   screenshotSize: number;
