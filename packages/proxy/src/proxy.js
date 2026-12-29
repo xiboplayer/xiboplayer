@@ -25,13 +25,16 @@ import { openStream, readText, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
-import { commandLabel, parseCommand } from './commands.js';
+import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
 // the launcher and is changed by editing the file.
 const PLAYER_CONFIG_KEYS = ['cmsUrl', 'cmsKey', 'displayName', 'apiClientId', 'apiClientSecret', 'sync'];
+
+const HTTP_COMMAND_TIMEOUT_MS = 10000;
+const HTTP_COMMAND_ANSWER_LIMIT = 64 * 1024;
 
 const SKIP_HEADERS = ['transfer-encoding', 'connection', 'content-encoding', 'content-length'];
 
@@ -385,6 +388,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (contentType) res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
       const responseText = await response.text();
+      if (configured) rememberHttpCommands(responseText);
       res.status(response.status).send(responseText);
       logProxy.info(`${response.status} (${responseText.length} bytes)`);
     } catch (error) {
@@ -453,6 +457,45 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     } catch (error) {
       logServer.error('[Shell] Failed:', label, error.signal || `exit code ${error.code}`);
       res.json({ success: false, reason: error.message });
+    }
+  });
+
+  // ─── HTTP commands ────────────────────────────────────────────────
+  // CMS commands of the form "http|address|type|options" go to devices, mostly
+  // on the local network, that a page cannot reach because of CORS. The page
+  // names the command; only those in the last registration answer of the CMS
+  // are sent, exactly as the CMS wrote them.
+  let httpCommands = new Set();
+  function rememberHttpCommands(answer) {
+    httpCommands = readHttpCommands(answer) ?? httpCommands;
+  }
+
+  app.post('/http-command', async (req, res) => {
+    const { commandString } = req.body || {};
+    const command = typeof commandString === 'string' ? normalizeCommand(commandString) : '';
+    if (!httpCommands.has(command)) {
+      logServer.warn('HTTP command refused: not one the CMS has sent');
+      return res.status(403).json({ error: 'Not a command from the CMS' });
+    }
+    let request;
+    try {
+      request = parseHttpCommand(command);
+    } catch (_) {
+      return res.status(400).json({ error: 'The command cannot be read' });
+    }
+    const { url, method, headers, body } = request;
+    headers.set(FORWARDED_HEADER, '1');
+    const label = `${method} ${url.origin}`; // the rest can hold keys
+    try {
+      const response = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(HTTP_COMMAND_TIMEOUT_MS) });
+      const start = await readStart(response, HTTP_COMMAND_ANSWER_LIMIT);
+      logServer.info(`HTTP command: ${label} → ${response.status}`);
+      res.json({ status: response.status, ...start });
+    } catch (err) {
+      const timedOut = err.name === 'TimeoutError' || err.name === 'AbortError';
+      const reason = timedOut ? 'timeout' : err.cause?.code || 'failed';
+      logServer.warn(`HTTP command: ${label} → ${reason}`);
+      res.status(timedOut ? 504 : 502).json({ error: `The device did not answer (${reason})` });
     }
   });
 
@@ -1106,6 +1149,11 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (length && !response.headers.get('content-encoding')) res.setHeader('Content-Length', length);
 
       res.status(response.status);
+      if (req.method === 'POST' && req.path === `${PLAYER_API}/displays`) {
+        const text = await response.text();
+        rememberHttpCommands(text);
+        return res.send(text);
+      }
       if (response.body) {
         pipeline(Readable.fromWeb(response.body), res, (err) => {
           if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') logApi.error(`API answer broke off: ${logPath} — ${err.message}`);
