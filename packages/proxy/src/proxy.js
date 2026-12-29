@@ -1042,12 +1042,13 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       const response = await fetch(targetUrl, fetchOptions);
       logApi.info(`${req.method} ${logPath} ← ${response.status} (${Date.now() - t0}ms)`);
 
-      // Forward response headers
+      // Forward response headers. fetch() has already unpacked the body, so the
+      // encoding and the length of a compressed answer no longer apply.
       for (const [key, value] of response.headers) {
-        if (!['transfer-encoding', 'connection'].includes(key.toLowerCase())) {
-          res.setHeader(key, value);
-        }
+        if (!SKIP_HEADERS.includes(key.toLowerCase())) res.setHeader(key, value);
       }
+      const length = response.headers.get('content-length');
+      if (length && !response.headers.get('content-encoding')) res.setHeader('Content-Length', length);
 
       res.status(response.status);
       if (response.body) {

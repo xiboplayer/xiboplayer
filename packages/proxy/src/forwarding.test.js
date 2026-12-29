@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'http';
 import os from 'os';
+import zlib from 'zlib';
 import { createProxyApp } from './proxy.js';
 
 const realFetch = global.__nativeFetch || globalThis.fetch;
@@ -33,5 +34,27 @@ describe('SOAP proxy', () => {
     });
     expect(res.status).toBe(504);
     expect((await res.json()).error).toBe('Gateway Timeout');
+  });
+});
+
+describe('API proxy', () => {
+  it.each(['gzip', 'br'])('passes on an answer the CMS compressed with %s', async (encoding) => {
+    const body = JSON.stringify({ status: 'ok', pad: 'x'.repeat(500) });
+    const packed = encoding === 'gzip' ? zlib.gzipSync(body) : zlib.brotliCompressSync(body);
+    answer = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': encoding, 'Content-Length': packed.length, 'X-Other': '1' });
+      res.end(packed);
+    };
+    const res = await realFetch(`${base}/player/api/v2/health`);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('x-other')).toBe('1');
+    expect(await res.text()).toBe(body);
+  });
+
+  it('keeps the length of an answer that was not compressed', async () => {
+    answer = (_req, res) => res.writeHead(200, { 'Content-Length': 2 }).end('ok');
+    const res = await realFetch(`${base}/player/api/v2/health`);
+    expect(res.headers.get('content-length')).toBe('2');
+    expect(await res.text()).toBe('ok');
   });
 });
