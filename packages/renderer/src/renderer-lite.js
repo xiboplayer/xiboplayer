@@ -1835,6 +1835,11 @@ export class RendererLite {
     regionEl.style.zIndex = String(regionConfig.zindex);
     regionEl.style.overflow = 'hidden';
 
+    // Drawer regions start fully hidden — shown only by navWidget actions
+    if (regionConfig.isDrawer) {
+      regionEl.style.display = 'none';
+    }
+
     // Apply scaled positioning
     this.applyRegionScale(regionEl, regionConfig);
 
@@ -1850,6 +1855,7 @@ export class RendererLite {
       width: regionConfig.width * sf,
       height: regionConfig.height * sf,
       complete: false,
+      isDrawer: regionConfig.isDrawer || false,
       widgetElements: new Map(),
       ...stateProps,
     };
@@ -1865,15 +1871,9 @@ export class RendererLite {
       `region_${regionConfig.id}`,
       this.container,
       {
-        isDrawer: regionConfig.isDrawer || false,
         isCanvas: regionConfig.isCanvas || false,
       }
     );
-
-    // Drawer regions start fully hidden — shown only by navWidget actions
-    if (regionConfig.isDrawer) {
-      region.element.style.display = 'none';
-    }
 
     // Filter expired widgets (fromDt/toDt time-gating within XLF)
     let widgets = regionConfig.widgets.filter(w => this._isWidgetActive(w));
@@ -2094,7 +2094,7 @@ export class RendererLite {
     // Collect readiness promises for each region's first (current) widget
     const readyPromises = [];
     for (const [regionId, region] of this.regions) {
-      if (region.widgets.length === 0) continue;
+      if (region.widgets.length === 0 || region.isDrawer) continue;
       const widget = region.widgets[region.currentIndex || 0];
       const element = region.widgetElements.get(widget.id);
       if (element) {
@@ -3826,10 +3826,11 @@ export class RendererLite {
     // Emit layout start event
     this.emit('layoutStart', layoutId, preloaded.layout);
 
-    // Reset all regions and start widget cycling
+    // Reset all regions and start widget cycling (drawers are action-triggered)
     for (const [regionId, region] of this.regions) {
       region.currentIndex = 0;
       region.complete = false;
+      if (region.isDrawer) continue;
       this.startRegion(regionId);
     }
 
@@ -4192,8 +4193,9 @@ export class RendererLite {
       // Emit overlay start event
       this.emit('overlayStart', layoutId, layout);
 
-      // Start all overlay regions
+      // Start all overlay regions (drawers are action-triggered)
       for (const [regionId, region] of overlayRegions) {
+        if (region.isDrawer) continue;
         this.startOverlayRegion(layoutId, regionId);
       }
 

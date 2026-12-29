@@ -2006,6 +2006,51 @@ describe('RendererLite', () => {
       vi.useRealTimers();
     });
 
+    describe('in preloaded and overlay layouts', () => {
+      const xlf = `
+        <layout width="1920" height="1080" duration="60">
+          <region id="r1" width="1920" height="1080" top="0" left="0"/>
+          <drawer id="d1" width="1920" height="1080" top="0" left="0">
+            <media id="dm1" type="image" duration="5" fileId="2">
+              <options><uri>drawer.png</uri></options>
+            </media>
+          </drawer>
+          <drawer id="d2" width="1920" height="1080" top="0" left="0"/>
+        </layout>
+      `;
+
+      it('should keep drawers hidden and stopped when a preloaded layout is shown', async () => {
+        await renderer.preloadLayout(xlf, 7);
+        const startSpy = vi.spyOn(renderer, 'startRegion');
+        renderer.showLayout(7);
+
+        expect(startSpy.mock.calls.map(([id]) => id)).toEqual(['r1']);
+        expect(renderer.regions.get('d1').element.style.display).toBe('none');
+        expect(renderer.regions.get('d2').element.style.display).toBe('none');
+
+        renderer.navigateToWidget('dm1');
+        expect(renderer.regions.get('d1').element.style.display).toBe('');
+      });
+
+      it('should not wait for drawer widgets to start the layout timer', async () => {
+        const waitSpy = vi.spyOn(renderer, 'waitForWidgetReady');
+        await renderer.preloadLayout(xlf, 7);
+        renderer.showLayout(7);
+
+        expect(waitSpy).not.toHaveBeenCalled();
+      });
+
+      it('should keep drawers hidden and stopped in an overlay', async () => {
+        const startSpy = vi.spyOn(renderer, 'startOverlayRegion');
+        await renderer.renderOverlay(xlf, 8);
+
+        const { regions } = renderer.activeOverlays.get(8);
+        expect(startSpy.mock.calls.map(([, id]) => id)).toEqual(['r1']);
+        expect(regions.get('d1').element.style.display).toBe('none');
+        expect(regions.get('d2').element.style.display).toBe('none');
+      });
+    });
+
     it('should reveal drawer region when navigateToWidget targets drawer widget', async () => {
       vi.useFakeTimers();
 
