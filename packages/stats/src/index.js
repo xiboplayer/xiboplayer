@@ -15,3 +15,9 @@ export { StatsCollector, formatStats } from './stats-collector.js';
  * @module @xiboplayer/stats/logger
  */
 export { LogReporter, formatLogs, formatFaults } from './log-reporter.js';
+
+/**
+ * Active player faults for ReportFaults
+ * @module @xiboplayer/stats/faults
+ */
+export { FaultList, faultCode } from './fault-list.js';

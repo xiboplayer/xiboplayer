@@ -68,5 +68,14 @@ export class LogReporter {
   clearAllLogs(): Promise<void>;
 }
 
-export function formatLogs(logs: LogEntry[]): string;
+export function formatLogs(logs: LogEntry[], options?: { faultsAsEvents?: boolean }): string;
+
+export interface FaultDetails { layoutId?: number; regionId?: string; widgetId?: string }
+export function faultCode(code: string | number): number;
+export class FaultList {
+  add(code: string | number, reason: string, details?: FaultDetails): void;
+  clear(code: string | number, details?: FaultDetails): void;
+  submit(reportFaults: (json: string) => Promise<boolean>): Promise<void>;
+}
+
 export function formatFaults(faults: LogEntry[]): string;

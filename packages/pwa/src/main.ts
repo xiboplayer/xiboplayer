@@ -13,6 +13,7 @@ import { PlayerCore, CORE_EVENTS as E } from '@xiboplayer/core';
 import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
+import { FaultList } from '@xiboplayer/stats';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
@@ -61,6 +62,7 @@ class PwaPlayer {
   private _displayRejected = false; // the CMS refused this display and the setup screen was opened
   private statsCollector: any = null;
   private logReporter: any = null;
+  private faults = new FaultList();
   private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
   private displaySettings: any = null;
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
@@ -700,6 +702,8 @@ class PwaPlayer {
     });
 
     this.core.on(E.COLLECTION_COMPLETE, () => {
+      if (!this.core.isInOfflineMode()) this.faults.clear('COLLECTION_FAILED');
+
       // Accepted again in the CMS: close the setup screen that the rejection opened
       if (this._displayRejected && !this.core.isInOfflineMode()) {
         this._displayRejected = false;
@@ -792,6 +796,9 @@ class PwaPlayer {
     this.core.on(E.SUBMIT_LOGS_REQUEST, async () => {
       await this.submitLogs();
     });
+
+    // Active faults (every minute, and on each collection)
+    this.core.on(E.SUBMIT_FAULTS_REQUEST, () => this.submitFaults());
 
     // Screenshot capture (triggered by XMR or periodic interval)
     this.core.on(E.SCREENSHOT_REQUEST, async () => {
@@ -1851,6 +1858,7 @@ class PwaPlayer {
       this.timelineOverlay?.update(null, layoutId, layoutDur);
 
       this.currentScheduleId = scheduleManager.getScheduleId(layoutId);
+      this.faults.clear('LAYOUT_LOAD_FAILED', { layoutId });
 
       // Track stats: start layout (only if enableStat is not disabled)
       if (this.statsCollector && this._currentLayoutEnableStat) {
@@ -2631,7 +2639,7 @@ class PwaPlayer {
       getItems: async () => this.logReporter.getLogsForSubmission(
         await this.logReporter.getSubmissionBatchSize()
       ),
-      formatFn: formatLogs,
+      formatFn: (logs) => formatLogs(logs, { faultsAsEvents: !this.hasReportFaults() }),
       delegateFn: (xml) => this.syncManager.reportLogs(xml),
       submitFn: (xml) => this.xmds.submitLog(xml),
       clearFn: (items) => this.logReporter.clearSubmittedLogs(items),
@@ -2639,30 +2647,25 @@ class PwaPlayer {
   }
 
   /**
-   * Report a fault to both the log dashboard and the player_faults dashboard.
-   * Combines logReporter.reportFault() (log dashboard) with submitFault() (faults dashboard).
+   * Report a fault, which raises an alert in the CMS: with ReportFaults
+   * where it exists, otherwise with an event in the log.
    */
   private reportFault(code: string, reason: string, details?: { layoutId?: number; regionId?: string; widgetId?: string }): void {
     this.logReporter?.reportFault(code, reason);
-    this.submitFault(code, reason, details);
+    this.faults.add(code, reason, details);
+    this.submitFaults();
   }
 
-  /**
-   * Submit a fault report to CMS for the player_faults dashboard.
-   */
-  private submitFault(code: string, reason: string, details?: { layoutId?: number; regionId?: string; widgetId?: string }) {
-    if (!this.xmds) return;
+  /** ReportFaults was added in XMDS v6 */
+  private hasReportFaults(): boolean {
+    return this.xmds?.schemaVersion >= 6;
+  }
 
-    const fault = JSON.stringify([{
-      code,
-      reason,
-      date: new Date().toISOString().replace('T', ' ').substring(0, 19),
-      ...details
-    }]);
-
-    this.xmds.reportFaults(fault).catch((err: any) => {
-      log.debug('reportFaults failed (non-critical):', err);
-    });
+  /** Send the active faults to the CMS, if they changed */
+  private submitFaults() {
+    if (this.hasReportFaults()) {
+      this.faults.submit((json) => this.xmds.reportFaults(json));
+    }
   }
 
   /**
