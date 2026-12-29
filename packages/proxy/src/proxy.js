@@ -220,7 +220,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // ─── POST /config — write config.json and update in-memory config ────
   app.post('/config', (req, res) => {
-    logConfig.info('POST /config received:', JSON.stringify(req.body));
+    logConfig.info('POST /config received:', Object.keys(req.body || {}).join(', '));
     const updates = {};
     const ignored = [];
     for (const [key, value] of Object.entries(req.body || {})) {
@@ -987,7 +987,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     const targetUrl = `${cmsUrl}${req.originalUrl}`;
     const t0 = Date.now();
-    logApi.info(`${req.method} ${req.originalUrl} → ${targetUrl}`);
+    const logPath = redactUrl(req.originalUrl);
+    logApi.info(`${req.method} ${logPath} → ${redactUrl(targetUrl)}`);
 
     try {
       const fetchOptions = {
@@ -1008,7 +1009,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
       fetchOptions.signal = AbortSignal.timeout(30000);
       const response = await fetch(targetUrl, fetchOptions);
-      logApi.info(`${req.method} ${req.originalUrl} ← ${response.status} (${Date.now() - t0}ms)`);
+      logApi.info(`${req.method} ${logPath} ← ${response.status} (${Date.now() - t0}ms)`);
 
       // Forward response headers
       for (const [key, value] of response.headers) {
@@ -1025,7 +1026,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       }
     } catch (err) {
       if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-        logApi.error(`API forward timeout (30s): ${req.originalUrl}`);
+        logApi.error(`API forward timeout (30s): ${logPath}`);
         return res.status(504).json({ error: 'Gateway Timeout', message: 'CMS did not respond within 30s' });
       }
       logApi.error(`Forward failed: ${err.message}`);
@@ -1184,7 +1185,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   }
 
   if (currentPwaConfig && Object.keys(currentPwaConfig).length > 0) {
-    logProxy.info('PWA config injection enabled:', JSON.stringify(currentPwaConfig));
+    logProxy.info('PWA config injection enabled:', Object.keys(currentPwaConfig).join(', '));
   }
 
   /**

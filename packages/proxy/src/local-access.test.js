@@ -194,3 +194,27 @@ describe('configuration embedded in the player page', () => {
     expect(text).toContain('</script><script>1</script></head></html>');
   });
 });
+
+describe('the log', () => {
+  it('names the settings but never shows their values', async () => {
+    const lines = [];
+    const secrets = { cmsKey: 'SECRET-1', apiClientSecret: 'SECRET-2', sync: { cmsKey: 'SECRET-3' } };
+    const app = createProxyApp({
+      pwaPath: dir,
+      pwaConfig: { cmsUrl: 'http://localhost:1', ...secrets },
+      configFilePath: configFile,
+      onLog: (entry) => lines.push(JSON.stringify(entry)),
+    });
+    server.closeAllConnections();
+    server.close();
+    await new Promise((resolve) => { server = app.listen(port, '0.0.0.0', resolve); });
+
+    await send('POST', '/config', { headers: own(), body: { cmsUrl: 'http://localhost:1', ...secrets } });
+    await send('GET', '/api/display?serverKey=SECRET-4&hardwareKey=SECRET-5');
+
+    const log = lines.join('\n');
+    expect(log).toContain('apiClientSecret');
+    expect(log).toContain('/api/display');
+    expect(log).not.toContain('SECRET');
+  });
+});
