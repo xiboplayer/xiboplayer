@@ -96,6 +96,20 @@ describe('RestClient', () => {
     });
   });
 
+  describe('Statistics and logs of another display', () => {
+    it('are refused, since REST would file them under this display', async () => {
+      fetchWithRetry.mockResolvedValue(mockResponse(200, { success: true }, { 'Content-Type': 'application/json' }));
+      client._token = 't';
+      client._tokenExpiresAt = Date.now() + 3600_000;
+      client._displayId = 42;
+
+      await expect(client.submitStats('<stats/>', 'hw-002')).rejects.toThrow(/another display/);
+      await expect(client.submitLog('<logs/>', 'hw-002')).rejects.toThrow(/another display/);
+      expect(await client.submitStats('<stats/>')).toBe(true);
+      expect(await client.submitLog('<logs/>', 'hw-001')).toBe(true);
+    });
+  });
+
   describe('RequiredFiles', () => {
     it('keeps the layout code', () => {
       const { files } = client._parseRequiredFilesV2({ layouts: [{ id: 628, code: 'o2nlmap' }, { id: 629 }] });

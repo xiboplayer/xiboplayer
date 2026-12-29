@@ -83,6 +83,8 @@ class PwaPlayer {
   private _mediaStatusTimer: ReturnType<typeof setTimeout> | null = null; // Debounce timer for media status check
   private _pendingFollowerStats: any[] | null = null; // In-flight stats delegated to lead
   private _pendingFollowerLogs: any[] | null = null; // In-flight logs delegated to lead
+  private _delegatedAt = 0; // When stats or logs were last delegated
+  private _leadSubmits = true; // False once the lead left a delegation unanswered
   private _iframeObserver: MutationObserver | null = null; // Iframe key-forwarding observer
   private _swIcHandler: any = null; // SW Interactive Control message handler
   private _chunkConfig: any = null; // Device-adaptive chunk configuration
@@ -2611,10 +2613,16 @@ class PwaPlayer {
   }): Promise<void> {
     const { name, pendingFlag, getItems, formatFn, delegateFn, submitFn, clearFn } = options;
 
-    // Guard: don't start a new delegation while one is in-flight
+    // Guard: don't start a new delegation while one is in-flight. If the lead does
+    // not answer in a minute, this follower submits its own data from then on.
     if (this[pendingFlag] !== null) {
-      log.debug(`${name} delegation in-flight, skipping`);
-      return;
+      if (Date.now() - this._delegatedAt < 60_000) {
+        log.debug(`${name} delegation in-flight, skipping`);
+        return;
+      }
+      log.warn(`[Sync] Lead did not submit our ${name}, submitting directly from now on`);
+      this[pendingFlag] = null;
+      this._leadSubmits = false;
     }
 
     try {
@@ -2628,16 +2636,17 @@ class PwaPlayer {
       const xml = formatFn(items);
 
       // Follower with live lead: delegate via BroadcastChannel
-      if (this.syncManager && !this.syncManager.isLead && this._syncLeadAlive()) {
+      if (this.syncManager && !this.syncManager.isLead && this._leadSubmits && this._syncLeadAlive()) {
         log.info(`[Sync] Delegating ${items.length} ${name} to lead`);
         this[pendingFlag] = items;
+        this._delegatedAt = Date.now();
         delegateFn(xml);
         return;
       }
 
       // Lead, standalone, or lead-dead follower: submit directly
       if (this.syncManager && !this.syncManager.isLead) {
-        log.warn(`[Sync] Lead not alive, submitting ${name} directly`);
+        log.info(`[Sync] Submitting ${name} without the lead`);
       }
 
       log.info(`Submitting ${items.length} ${name} to CMS...`);

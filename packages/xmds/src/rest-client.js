@@ -473,10 +473,21 @@ export class RestClient {
   }
 
   /**
+   * REST files everything under the display of its token. A sync group lead that
+   * submitted for a follower would mix the data of both, so it must not try.
+   */
+  _checkOwnDisplay(hardwareKey) {
+    if (hardwareKey && hardwareKey !== this.config.hardwareKey) {
+      throw new Error('REST cannot submit for another display');
+    }
+  }
+
+  /**
    * SubmitLog - submit player logs to CMS.
    * POST /displays/{id}/logs → JSON acknowledgement
    */
   async submitLog(logXml, hardwareKeyOverride = null) {
+    this._checkOwnDisplay(hardwareKeyOverride);
     const body = Array.isArray(logXml) ? { logs: logXml } : { logXml };
     const result = await this.restSend('POST', `/displays/${this._displayId}/logs`, body);
     return result?.success === true;
@@ -498,6 +509,7 @@ export class RestClient {
    * POST /displays/{id}/stats → JSON acknowledgement
    */
   async submitStats(statsXml, hardwareKeyOverride = null) {
+    this._checkOwnDisplay(hardwareKeyOverride);
     try {
       const body = Array.isArray(statsXml) ? { stats: statsXml } : { statXml: statsXml };
       const result = await this.restSend('POST', `/displays/${this._displayId}/stats`, body);
