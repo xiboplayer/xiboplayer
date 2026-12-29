@@ -724,6 +724,16 @@ export class PlayerCore extends EventEmitter {
       return;
     }
 
+    // The CMS turns XMR off with this value instead of an address
+    if (xmrUrl === 'DISABLED') {
+      log.info('XMR is disabled in the CMS');
+      if (this.xmr) {
+        await this.xmr.stop();
+        this.xmr = null;
+      }
+      return;
+    }
+
     // Validate URL protocol — PWA players need ws:// or wss://, not tcp://
     if (xmrUrl.startsWith('tcp://')) {
       log.warn(`XMR address uses tcp:// protocol which is not supported by PWA players: ${xmrUrl}`);

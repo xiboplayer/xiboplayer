@@ -2119,6 +2119,29 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('XMR disabled in the CMS', () => {
+    it('should not connect to the address DISABLED', async () => {
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'DISABLED' } });
+      expect(mockXmrWrapper).not.toHaveBeenCalled();
+    });
+
+    it('should not treat the address of old players as a WebSocket address', async () => {
+      await core.initializeXmr({ settings: { xmrNetworkAddress: 'DISABLED' } });
+      expect(mockXmrWrapper).not.toHaveBeenCalled();
+
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'wss://cms/xmr', xmrNetworkAddress: 'DISABLED' } });
+      expect(core.xmr.start).toHaveBeenCalledWith('wss://cms/xmr', 'test-server-key');
+    });
+
+    it('should close the connection when XMR is disabled later', async () => {
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'wss://cms/xmr' } });
+      const xmr = core.xmr;
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'DISABLED' } });
+      expect(xmr.stop).toHaveBeenCalled();
+      expect(core.xmr).toBeNull();
+    });
+  });
+
   describe('Weather', () => {
     beforeEach(() => {
       mockXmds.getWeather = vi.fn(() => Promise.resolve('{"temperature":20}'));
