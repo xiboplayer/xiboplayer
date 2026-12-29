@@ -141,6 +141,25 @@ describe('XmdsClient - RegisterDisplay commands and tags', () => {
   });
 });
 
+describe('XmdsClient - SOAP faults', () => {
+  // PHP sends faults with HTTP 500
+  const fault = (text) => new Response(`<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body><SOAP-ENV:Fault><faultcode>Receiver</faultcode><faultstring>${text}</faultstring></SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`, { status: 500, statusText: 'Internal Server Error' });
+  const client = new XmdsClient({ cmsUrl: 'https://cms.example.com', retryOptions: { maxRetries: 2, baseDelayMs: 1 } });
+
+  it('should report the text of the fault, without asking again', async () => {
+    global.fetch = vi.fn(async () => fault('This Display is not authorised.'));
+    await expect(client.schedule()).rejects.toThrow('SOAP Fault: This Display is not authorised.');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('should still retry other server errors', async () => {
+    global.fetch = vi.fn(async () => new Response('<html>Bad Gateway</html>', { status: 502, statusText: 'Bad Gateway' }));
+    await expect(client.schedule()).rejects.toThrow('XMDS Schedule failed: 502 Bad Gateway');
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('XmdsClient - RequiredFiles', () => {
   it('should keep the date of the data of a widget', () => {
     const client = new XmdsClient({ cmsUrl: 'https://cms.example.com' });

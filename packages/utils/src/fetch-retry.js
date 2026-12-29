@@ -51,10 +51,12 @@ function parseRetryAfter(headerValue) {
  * @param {number} [retryOptions.maxRetries=3] - Maximum retry attempts
  * @param {number} [retryOptions.baseDelayMs=1000] - Base delay between retries (doubles each time)
  * @param {number} [retryOptions.maxDelayMs=30000] - Maximum delay between retries
+ * @param {(response: Response) => Promise<boolean>} [retryOptions.isFinal] - Tells whether a 5xx
+ *   response is a definite answer, returned without retrying. It must read a clone of the body.
  * @returns {Promise<Response>}
  */
 export async function fetchWithRetry(url, options = {}, retryOptions = {}) {
-  const { maxRetries = 3, baseDelayMs = 1000, maxDelayMs = 30000 } = retryOptions;
+  const { maxRetries = 3, baseDelayMs = 1000, maxDelayMs = 30000, isFinal } = retryOptions;
 
   let lastError;
   let lastResponse;
@@ -79,7 +81,7 @@ export async function fetchWithRetry(url, options = {}, retryOptions = {}) {
       // Don't retry anything below 500 — only 5xx server errors are retryable.
       // This covers 2xx (success), 3xx (redirects including 304 Not Modified),
       // and 4xx (client errors that won't change with retries).
-      if (response.status < 500) {
+      if (response.status < 500 || await isFinal?.(response)) {
         return response;
       }
 

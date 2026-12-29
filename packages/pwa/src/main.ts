@@ -16,7 +16,7 @@ import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
-import { SetupOverlay } from './setup-overlay.js';
+import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 
 declare const __APP_VERSION__: string;
@@ -58,6 +58,7 @@ class PwaPlayer {
   private downloadOverlay: DownloadOverlay | null = null;
   private timelineOverlay: TimelineOverlay | null = null;
   private setupOverlay: SetupOverlay | null = null;
+  private _displayRejected = false; // the CMS refused this display and the setup screen was opened
   private statsCollector: any = null;
   private logReporter: any = null;
   private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
@@ -699,6 +700,12 @@ class PwaPlayer {
     });
 
     this.core.on(E.COLLECTION_COMPLETE, () => {
+      // Accepted again in the CMS: close the setup screen that the rejection opened
+      if (this._displayRejected && !this.core.isInOfflineMode()) {
+        this._displayRejected = false;
+        this.setupOverlay?.hide();
+      }
+
       const layoutId = this.core.getCurrentLayoutId();
       if (layoutId) {
         this.updateStatus(`Playing layout ${layoutId}`);
@@ -714,13 +721,13 @@ class PwaPlayer {
       this.updateStatus(`Collection error: ${error}`, 'error');
 
       // Display not found / not authorized — show setup screen so user can re-register
-      const msg = error?.message || String(error);
-      if (msg.includes('403') && (msg.includes('Display not found') || msg.includes('not authorized'))) {
+      if (isDisplayRejected(error)) {
         log.warn('Display not registered or not authorized — showing setup screen');
         if (!this.setupOverlay) {
           this.setupOverlay = new SetupOverlay();
         }
         this.setupOverlay.show();
+        this._displayRejected = true;
         return;
       }
 

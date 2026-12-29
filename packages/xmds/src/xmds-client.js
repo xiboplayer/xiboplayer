@@ -97,14 +97,45 @@ export class XmdsClient {
         'Content-Type': 'text/xml; charset=utf-8'
       },
       body
-    }, this.retryOptions);
+    }, { ...this.retryOptions, isFinal: async (r) => await this._readFault(r) !== null });
 
     if (!response.ok) {
-      throw new Error(`XMDS ${method} failed: ${response.status} ${response.statusText}`);
+      const fault = await this._readFault(response);
+      throw new Error(fault !== null
+        ? `SOAP Fault: ${fault}`
+        : `XMDS ${method} failed: ${response.status} ${response.statusText}`);
     }
 
     const xml = await response.text();
     return this.parseResponse(xml, method);
+  }
+
+  /**
+   * Text of the SOAP fault in an error response, or null if it has none.
+   * PHP sends faults with HTTP 500: they are the CMS's answer, not an outage.
+   */
+  async _readFault(response) {
+    try {
+      const xml = await response.clone().text();
+      return this._findFault(new DOMParser().parseFromString(xml, 'text/xml'));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Text of the SOAP fault in a document, or null */
+  _findFault(doc) {
+    // Handle namespace prefix like soap:Fault
+    let fault = doc.querySelector('Fault');
+    if (!fault) {
+      fault = Array.from(doc.querySelectorAll('*')).find(
+        el => el.localName === 'Fault' || el.tagName.endsWith(':Fault')
+      );
+    }
+    if (!fault) return null;
+    return fault.querySelector('faultstring')?.textContent
+      || Array.from(fault.querySelectorAll('*')).find(el => el.localName === 'faultstring')?.textContent
+      || 'Unknown SOAP fault';
   }
 
   /**
@@ -114,18 +145,9 @@ export class XmdsClient {
     const parser = new DOMParser();
     const doc = parser.parseFromString(xml, 'text/xml');
 
-    // Check for SOAP fault (handle namespace prefix like soap:Fault)
-    let fault = doc.querySelector('Fault');
-    if (!fault) {
-      fault = Array.from(doc.querySelectorAll('*')).find(
-        el => el.localName === 'Fault' || el.tagName.endsWith(':Fault')
-      );
-    }
-    if (fault) {
-      const faultString = fault.querySelector('faultstring')?.textContent
-        || Array.from(fault.querySelectorAll('*')).find(el => el.localName === 'faultstring')?.textContent
-        || 'Unknown SOAP fault';
-      throw new Error(`SOAP Fault: ${faultString}`);
+    const fault = this._findFault(doc);
+    if (fault !== null) {
+      throw new Error(`SOAP Fault: ${fault}`);
     }
 
     // Extract response element (handle namespace prefixes like ns1:MethodResponse)
