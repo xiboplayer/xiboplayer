@@ -83,6 +83,16 @@ function startFileAnswer(req, res, size, contentType, storedUntil = () => size -
 }
 
 /**
+ * What of a file the CMS has sent.
+ * @returns {{ start: number, end: number, total: number }|null} null: the whole file
+ */
+function sentPart(response) {
+  if (response.status !== 206) return null;
+  const [, start, end, total] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '') || [];
+  return { start: Number(start), end: Number(end), total: Number(total) };
+}
+
+/**
  * Aborts a transfer when nothing arrives for a while. A slow one may take as
  * long as it needs, and waiting for the client does not count.
  */
@@ -734,6 +744,20 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         return res.status(response.status).end();
       }
 
+      // A CMS that ignores Range sends the whole file, which is stored as such
+      const part = sentPart(response);
+      const isWhole = !part || (part.start === 0 && part.end === part.total - 1);
+      const askedChunk = req.headers['x-store-chunk-index'];
+      const chunkIndex = part && askedChunk !== undefined ? parseInt(askedChunk, 10) : undefined;
+      if (chunkIndex !== undefined) {
+        const asked = parseRange(req.headers.range, part.total);
+        if (part.start !== asked?.start || part.end !== asked?.end) {
+          logFile.warn(`CMS sent another part of ${storeKey} than chunk ${chunkIndex}: ${response.headers.get('content-range')}`);
+          response.body?.cancel();
+          return res.status(502).json({ error: 'The CMS sent another part of the file' });
+        }
+      }
+
       // Forward response headers
       res.status(response.status);
       response.headers.forEach((value, key) => {
@@ -752,7 +776,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       // A whole file is replaced in one step when the new one is complete.
       if (store) {
         const old = store.has(storeKey);
-        const chunks = old.chunked || req.headers['x-store-chunk-index'] !== undefined;
+        const chunks = old.chunked || chunkIndex !== undefined;
         if (old.exists && chunks && isOtherVersion(req, storeKey, old)) store.delete(storeKey);
       }
 
@@ -761,22 +785,16 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       fetchStream.on('data', idle.touch);
       fetchStream.on('close', idle.stop);
 
-      if (store) {
+      if (store && (isWhole || chunkIndex !== undefined)) {
         // Read chunk metadata from custom headers (set by DownloadTask)
-        const chunkIndexStr = req.headers['x-store-chunk-index'];
-        const chunkIndex = chunkIndexStr !== undefined ? parseInt(chunkIndexStr) : undefined;
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
         const meta = { contentType, md5: req.headers['x-store-md5'] || null };
 
         if (chunkIndex !== undefined) {
           meta.chunked = true;
           if (req.headers['x-store-num-chunks']) meta.numChunks = parseInt(req.headers['x-store-num-chunks']);
-          if (req.headers['x-store-chunk-size']) meta.chunkSize = parseInt(req.headers['x-store-chunk-size']);
-          const contentRange = response.headers.get('content-range');
-          if (contentRange) {
-            const totalMatch = contentRange.match(/\/(\d+)/);
-            if (totalMatch) meta.size = parseInt(totalMatch[1]);
-          }
+          meta.chunkSize = chunkSize;
+          meta.size = part.total;
         }
 
         const writeHandle = store.createTempWrite(
@@ -856,13 +874,13 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           });
         }
       } else {
-        // No store — stream directly to client
+        // No store, or a part that is not a chunk — stream directly to client
         fetchStream.pipe(res);
         fetchStream.on('error', (err) => {
           logFile.error('Stream error:', err.message);
           failTransfer(res, 'Stream error');
         });
-        logFile.info(`${response.status} streaming (no store)`);
+        logFile.info(`${response.status} streaming (not stored)`);
       }
     } catch (error) {
       idle.stop();

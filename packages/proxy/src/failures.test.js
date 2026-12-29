@@ -217,3 +217,56 @@ describe('a file with chunks missing', () => {
     await expectFailure();
   });
 });
+
+describe('answers of the CMS with a part of a file', () => {
+  const content = Buffer.from(Array.from({ length: 10 }, (_, i) => i));
+  const send = (res, start, end, status = 206) => {
+    const headers = status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${content.length}` } : {};
+    res.writeHead(status, headers).end(content.subarray(start, end + 1));
+  };
+  const honest = (req, res) => {
+    const [, first, last] = req.headers.range?.match(/bytes=(\d+)-(\d*)/) || [];
+    if (first === undefined) return send(res, 0, 9, 200);
+    send(res, Number(first), last ? Math.min(Number(last), 9) : 9);
+  };
+  const ask = async (headers = {}) => {
+    const res = await realFetch(base + FILE, { headers, signal: AbortSignal.timeout(3000) });
+    return [res.status, ...new Uint8Array(await res.arrayBuffer())];
+  };
+  const chunk = (index) => ask({ Range: `bytes=${index * 4}-${Math.min(index * 4 + 3, 9)}`, 'X-Store-Chunk-Index': String(index), 'X-Store-Num-Chunks': '3', 'X-Store-Chunk-Size': '4' });
+
+  it.each(['bytes=6-', 'bytes=0-4', 'bytes=2-3'])('are passed on for %s, but not stored as the file', async (range) => {
+    answer = honest;
+    expect((await ask({ Range: range }))[0]).toBe(206);
+    expect(store.has(KEY).exists).toBe(false);
+    expect(await ask()).toEqual([200, ...content]);
+  });
+
+  it('are stored when the part is the whole file', async () => {
+    answer = honest;
+    expect(await ask({ Range: 'bytes=0-' })).toEqual([206, ...content]);
+    expect(store.has(KEY)).toMatchObject({ exists: true, metadata: { size: 10 } });
+  });
+
+  it('are stored as the chunk that was asked for', async () => {
+    answer = honest;
+    for (const i of [2, 0, 1]) expect((await chunk(i))[0]).toBe(206);
+    expect(await ask()).toEqual([200, ...content]);
+  });
+
+  it('are refused when they are another chunk', async () => {
+    for (const [start, end] of [[0, 3], [4, 6], [4, 9]]) {
+      answer = (_req, res) => send(res, start, end);
+      expect((await chunk(1))[0], `${start}-${end}`).toBe(502);
+      expect(store.hasChunk(KEY, 1)).toBe(false);
+    }
+  });
+
+  it('a CMS that sends the whole file instead of a chunk is understood', async () => {
+    answer = (_req, res) => send(res, 0, 9, 200);
+    await chunk(1);
+    expect(store.has(KEY)).toMatchObject({ exists: true, chunked: false });
+    expect(await chunk(2)).toEqual([206, 8, 9]); // from the store
+    expect(await ask()).toEqual([200, ...content]);
+  });
+});
