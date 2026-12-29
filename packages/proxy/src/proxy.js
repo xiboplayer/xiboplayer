@@ -850,8 +850,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
           fetchStream.on('end', () => {
             if (aborted) return;
-            writeStream.end(() => {
-              if (aborted) return;
+            writeStream.end((writeError) => {
+              if (aborted || writeError) return; // handled in 'error' above
               try {
                 if (chunkIndex === undefined) meta.size = bytesWritten;
                 if (hash) meta.md5 = hash.digest('hex');

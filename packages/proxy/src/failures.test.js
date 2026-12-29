@@ -137,6 +137,18 @@ describe('a transfer that cannot be completed', () => {
     expect(store.has(KEY).exists).toBe(true);
   });
 
+  it('is not stored when the last bytes cannot be written', async () => {
+    answer = (_req, res) => res.end('x'.repeat(1000));
+    vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => new Writable({
+      write(_piece, _encoding, done) {
+        fs.writeFileSync(file, 'half');
+        setTimeout(done, 20, Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }));
+      },
+    }));
+    await expectFailure();
+    expect(store.has(KEY).exists).toBe(false);
+  });
+
   it('fails when the file cannot be put in place', async () => {
     answer = (_req, res) => res.end('x');
     vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('I/O error'), { code: 'EIO' }); });
