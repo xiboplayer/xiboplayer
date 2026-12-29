@@ -6,7 +6,7 @@
  * Tests the WebSocket sync relay with real HTTP server + WS connections.
  * Verifies group isolation: messages are scoped to the sender's sync group.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { WebSocket } from 'ws';
 import { attachSyncRelay } from './sync-relay.js';
@@ -360,5 +360,15 @@ describe('SyncRelay', () => {
       expect(received).toEqual([]);
       member.close();
     });
+  });
+
+  it.each(['//', '///sync', 'http://[/sync', '*'])('refuses an upgrade for %s and goes on', async (target) => {
+    const relay = await createRelay();
+    server = relay.server;
+    // An error here would be thrown in the server's own event handler
+    const socket = { destroy: vi.fn() };
+    expect(() => server.emit('upgrade', { url: target, headers: {} }, socket, Buffer.alloc(0))).not.toThrow();
+    expect(socket.destroy).toHaveBeenCalled();
+    (await connect(relay.url)).close();
   });
 });

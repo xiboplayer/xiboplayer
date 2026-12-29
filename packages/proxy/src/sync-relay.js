@@ -39,8 +39,8 @@ export function attachSyncRelay(server, { secret } = {}) {
 
   // Handle HTTP→WebSocket upgrade on /sync path only
   server.on('upgrade', (req, socket, head) => {
-    const pathname = new URL(req.url, 'http://localhost').pathname;
-    if (pathname === '/sync') {
+    // Not new URL(): it throws on addresses such as "//"
+    if (req.url.split('?')[0] === '/sync') {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
