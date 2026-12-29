@@ -192,11 +192,16 @@ export class XmdsClient {
       const name = child.tagName.toLowerCase();
       if (name === 'file') continue;
       if (name === 'commands') {
-        // Parse <commands><command code="xyz" commandString="args"/></commands>
-        for (const cmdEl of child.querySelectorAll('command')) {
+        // The CMS names each element after the command code:
+        //   <commands><REBOOT><commandString/><validationString/></REBOOT></commands>
+        // Older form: <commands><command code="REBOOT" commandString="reboot"/></commands>
+        for (const cmdEl of child.children) {
+          const field = (name) => Array.from(cmdEl.children).find(el => el.tagName === name)?.textContent
+            ?? cmdEl.getAttribute(name) ?? '';
           commands.push({
-            commandCode: cmdEl.getAttribute('code') || cmdEl.getAttribute('commandCode') || '',
-            commandString: cmdEl.getAttribute('commandString') || ''
+            commandCode: cmdEl.getAttribute('code') || cmdEl.getAttribute('commandCode') || cmdEl.tagName,
+            commandString: field('commandString'),
+            validationString: field('validationString')
           });
         }
         continue;

@@ -687,8 +687,8 @@ export class PlayerCore extends EventEmitter {
     // Extract config from display tags (key|value convention)
     this._applyTagConfig(regResult.tags);
 
-    // Store display commands for XMR commandAction resolution
-    if (regResult.commands && regResult.commands.length > 0) {
+    // Store display commands, looked up by code when a command is requested
+    if (regResult.commands) {
       this.displayCommands = {};
       for (const cmd of regResult.commands) {
         this.displayCommands[cmd.commandCode] = cmd;
@@ -1418,9 +1418,9 @@ export class PlayerCore extends EventEmitter {
   /**
    * Execute a command (HTTP only in browser context)
    * @param {string} commandCode - The command code from CMS
-   * @param {Object} commands - Commands map from display settings
+   * @param {Object} [commands] - Commands map, by default this display's commands from the CMS
    */
-  async executeCommand(commandCode, commands) {
+  async executeCommand(commandCode, commands = this.displayCommands) {
     log.info('Execute command requested:', commandCode);
 
     if (!commands || !commands[commandCode]) {
@@ -1600,7 +1600,7 @@ export class PlayerCore extends EventEmitter {
         this.emit(E.NAVIGATE_TO_WIDGET, action);
         break;
       case 'command':
-        this.emit('execute-command', action.commandCode);
+        this.executeCommand(action.commandCode);
         break;
       default:
         log.warn('Unknown action type:', action.actionType);

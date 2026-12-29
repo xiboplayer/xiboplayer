@@ -61,6 +61,33 @@ describe('RestClient', () => {
     vi.restoreAllMocks();
   });
 
+  // ─── RegisterDisplay ────────────────────────────────────────
+
+  describe('RegisterDisplay commands', () => {
+    const parse = (display) => client._parseRegisterDisplayJson({
+      display: { '@attributes': { code: 'READY' }, ...display },
+    });
+
+    it('reads commands keyed by code (empty XML elements arrive as [])', () => {
+      const { commands } = parse({
+        commands: {
+          REBOOT: { commandString: 'reboot', validationString: [], createAlertOn: 'failure' },
+          EMPTY: { commandString: [], validationString: [], createAlertOn: 'never' },
+        },
+      });
+
+      expect(commands).toEqual([
+        { commandCode: 'REBOOT', commandString: 'reboot', validationString: '' },
+        { commandCode: 'EMPTY', commandString: '', validationString: '' },
+      ]);
+    });
+
+    it('still reads commands sent as a list', () => {
+      const { commands } = parse({ commands: [{ code: 'REBOOT', commandString: 'reboot' }] });
+      expect(commands).toEqual([{ commandCode: 'REBOOT', commandString: 'reboot', validationString: '' }]);
+    });
+  });
+
   // ─── JWT authentication ─────────────────────────────────────
 
   describe('JWT authentication', () => {

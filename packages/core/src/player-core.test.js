@@ -842,7 +842,7 @@ describe('PlayerCore', () => {
       const commandSpy = createSpy();
       core.on('layout-prepare-request', layoutSpy);
       core.on('navigate-to-widget', widgetSpy);
-      core.on('execute-command', commandSpy);
+      core.on('execute-native-command', commandSpy);
 
       mockSchedule.findActionByTrigger = vi.fn(() => null);
 
@@ -866,9 +866,10 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(action);
     });
 
-    it('should emit execute-command for command action', () => {
+    it('should run the command of a command action', () => {
       const spy = createSpy();
-      core.on('execute-command', spy);
+      core.on('execute-native-command', spy);
+      core.displayCommands = { restart: { commandString: 'systemctl restart player' } };
 
       mockSchedule.findActionByTrigger = vi.fn(() => ({
         actionType: 'command',
@@ -878,7 +879,7 @@ describe('PlayerCore', () => {
 
       core.handleTrigger('trigger1');
 
-      expect(spy).toHaveBeenCalledWith('restart');
+      expect(spy).toHaveBeenCalledWith({ code: 'restart', commandString: 'systemctl restart player' });
     });
   });
 
@@ -1150,6 +1151,27 @@ describe('PlayerCore', () => {
       });
     });
 
+    it('should use the commands of this display by default', async () => {
+      const spy = createSpy();
+      core.on('execute-native-command', spy);
+      core._processRegistration({ commands: [{ commandCode: 'REBOOT', commandString: 'reboot' }] });
+
+      await core.executeCommand('REBOOT');
+
+      expect(spy).toHaveBeenCalledWith({ code: 'REBOOT', commandString: 'reboot' });
+    });
+
+    it('should forget commands removed from the CMS', async () => {
+      const spy = createSpy();
+      core.on('execute-native-command', spy);
+      core._processRegistration({ commands: [{ commandCode: 'REBOOT', commandString: 'reboot' }] });
+      core._processRegistration({ commands: [] });
+
+      await core.executeCommand('REBOOT');
+
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('should emit command-result with unknown command when commands is null', async () => {
       const spy = createSpy();
       core.on('command-result', spy);
@@ -1291,7 +1313,8 @@ describe('PlayerCore', () => {
 
     it('should handle command action type via webhook trigger', () => {
       const spy = createSpy();
-      core.on('execute-command', spy);
+      core.on('execute-native-command', spy);
+      core.displayCommands = { restart: { commandString: 'systemctl restart player' } };
 
       mockSchedule.findActionByTrigger = vi.fn(() => ({
         actionType: 'command',
@@ -1301,7 +1324,7 @@ describe('PlayerCore', () => {
 
       core.triggerWebhook('webhook-cmd');
 
-      expect(spy).toHaveBeenCalledWith('restart');
+      expect(spy).toHaveBeenCalledWith({ code: 'restart', commandString: 'systemctl restart player' });
     });
   });
 

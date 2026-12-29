@@ -277,12 +277,17 @@ export class RestClient {
     for (const [key, value] of Object.entries(display)) {
       if (key === '@attributes' || key === 'file') continue;
       if (key === 'commands') {
-        if (Array.isArray(value)) {
-          commands = value.map(c => ({
-            commandCode: c.code || c.commandCode || '',
-            commandString: c.commandString || ''
-          }));
-        }
+        // The CMS keys commands by code: { REBOOT: { commandString, validationString } }.
+        // Older form: [{ code, commandString }]. Empty XML elements arrive as [].
+        const text = (v) => typeof v === 'string' ? v : '';
+        const list = Array.isArray(value)
+          ? value.map(c => [c.code || c.commandCode || '', c])
+          : Object.entries(value || {});
+        commands = list.map(([commandCode, c]) => ({
+          commandCode,
+          commandString: text(c?.commandString),
+          validationString: text(c?.validationString)
+        }));
         continue;
       }
       if (key === 'tags') {

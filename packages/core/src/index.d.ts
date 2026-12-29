@@ -31,7 +31,7 @@ export class PlayerCore {
   offlineMode: boolean;
   syncConfig: any;
   syncManager: any;
-  displayCommands: Record<string, string> | null;
+  displayCommands: Record<string, { commandCode: string; commandString: string; validationString?: string }> | null;
   dataConnectorManager: any;
 
   on(event: string, callback: (...args: any[]) => void): void;
