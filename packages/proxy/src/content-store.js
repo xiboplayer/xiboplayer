@@ -92,6 +92,39 @@ export class ContentStore {
     return path.join(this.storeDir, keyToRelative(key), 'meta.json');
   }
 
+  // ── Metadata files ────────────────────────────────────────────────
+
+  /**
+   * Read a metadata file. One that is damaged (power cut, full disk) counts as
+   * absent, so that the content is downloaded again.
+   * @returns {object|null}
+   */
+  _readMeta(metaPath) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      return meta && typeof meta === 'object' ? meta : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Write a metadata file next to its place. The returned function puts it in
+   * place, in one step and without needing disk space.
+   */
+  _prepareMeta(metaPath, meta) {
+    const tmpPath = `${metaPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(meta));
+    return () => fs.renameSync(tmpPath, metaPath);
+  }
+
+  /** Metadata of a chunked file after one more chunk */
+  _mergeChunkMeta(existing, metadata) {
+    const merged = { ...existing, ...metadata, updatedAt: Date.now() };
+    if (!merged.createdAt) merged.createdAt = Date.now();
+    return merged;
+  }
+
   // ── Existence checks ──────────────────────────────────────────────
 
   /**
@@ -105,11 +138,8 @@ export class ContentStore {
       return { exists: true, chunked: false, metadata: this.getMetadata(key) };
     }
     // Check chunked directory
-    const chunkMeta = this._chunkMetaPath(key);
-    if (fs.existsSync(chunkMeta)) {
-      const metadata = JSON.parse(fs.readFileSync(chunkMeta, 'utf8'));
-      return { exists: true, chunked: true, metadata };
-    }
+    const metadata = this._readMeta(this._chunkMetaPath(key));
+    if (metadata) return { exists: true, chunked: true, metadata };
     return { exists: false, chunked: false, metadata: null };
   }
 
@@ -124,10 +154,8 @@ export class ContentStore {
    * @returns {number[]} — empty if not chunked or all chunks present
    */
   missingChunks(key) {
-    const metaPath = this._chunkMetaPath(key);
-    if (!fs.existsSync(metaPath)) return [];
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    if (!meta.numChunks) return [];
+    const meta = this._readMeta(this._chunkMetaPath(key));
+    if (!meta?.numChunks) return [];
     const missing = [];
     for (let i = 0; i < meta.numChunks; i++) {
       if (!fs.existsSync(this._chunkPath(key, i))) missing.push(i);
@@ -188,17 +216,9 @@ export class ContentStore {
    * @returns {object|null}
    */
   getMetadata(key) {
-    // Try whole-file metadata
-    const wholeMetaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
-    if (fs.existsSync(wholeMetaPath)) {
-      try { return JSON.parse(fs.readFileSync(wholeMetaPath, 'utf8')); } catch { return null; }
-    }
-    // Try chunked metadata
-    const chunkMeta = this._chunkMetaPath(key);
-    if (fs.existsSync(chunkMeta)) {
-      try { return JSON.parse(fs.readFileSync(chunkMeta, 'utf8')); } catch { return null; }
-    }
-    return null;
+    // Whole-file metadata first, then chunked
+    return this._readMeta(path.join(this.storeDir, keyToRelative(key) + '.meta.json'))
+      || this._readMeta(this._chunkMetaPath(key));
   }
 
   // ── Write operations ──────────────────────────────────────────────
@@ -224,7 +244,7 @@ export class ContentStore {
       md5: metadata.md5 || null,
       createdAt: Date.now(),
     };
-    fs.writeFileSync(metaPath, JSON.stringify(meta));
+    this._prepareMeta(metaPath, meta)();
   }
 
   /**
@@ -246,12 +266,7 @@ export class ContentStore {
     // Write/update metadata if provided
     if (metadata) {
       const metaPath = this._chunkMetaPath(key);
-      const existing = fs.existsSync(metaPath)
-        ? JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-        : {};
-      const merged = { ...existing, ...metadata, updatedAt: Date.now() };
-      if (!merged.createdAt) merged.createdAt = Date.now();
-      fs.writeFileSync(metaPath, JSON.stringify(merged));
+      this._prepareMeta(metaPath, this._mergeChunkMeta(this._readMeta(metaPath), metadata))();
     }
   }
 
@@ -262,11 +277,11 @@ export class ContentStore {
    */
   markComplete(key) {
     const metaPath = this._chunkMetaPath(key);
-    if (!fs.existsSync(metaPath)) return;
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const meta = this._readMeta(metaPath);
+    if (!meta) return;
     meta.complete = true;
     meta.completedAt = Date.now();
-    fs.writeFileSync(metaPath, JSON.stringify(meta));
+    this._prepareMeta(metaPath, meta)();
   }
 
   /**
@@ -277,11 +292,11 @@ export class ContentStore {
    */
   unmarkComplete(key) {
     const metaPath = this._chunkMetaPath(key);
-    if (!fs.existsSync(metaPath)) return false;
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const meta = this._readMeta(metaPath);
+    if (!meta) return false;
     delete meta.complete;
     delete meta.completedAt;
-    fs.writeFileSync(metaPath, JSON.stringify(meta));
+    this._prepareMeta(metaPath, meta)();
     return true;
   }
 
@@ -321,37 +336,54 @@ export class ContentStore {
     // Prevent unhandled error crashes (caller attaches its own error handler)
     writeStream.on('error', () => {});
 
-    const releaseLock = () => { this._writeLocks.delete(finalPath); };
-
-    const commit = (metadata) => {
-      fs.renameSync(tmpPath, finalPath);
-      releaseLock();
-      if (chunkIndex != null) {
-        // Write/update chunk metadata
-        const metaPath = this._chunkMetaPath(key);
-        const existing = fs.existsSync(metaPath)
-          ? JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-          : {};
-        const merged = { ...existing, ...metadata, updatedAt: Date.now() };
-        if (!merged.createdAt) merged.createdAt = Date.now();
-        fs.writeFileSync(metaPath, JSON.stringify(merged));
-      } else {
-        const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
-        fs.writeFileSync(metaPath, JSON.stringify({
-          size: metadata.size || 0,
-          contentType: metadata.contentType || 'application/octet-stream',
-          md5: metadata.md5 || null,
-          createdAt: Date.now(),
-        }));
-      }
+    // Once finished, the path may already belong to the next writer
+    let finished = false;
+    const finish = () => {
+      finished = true;
+      this._writeLocks.delete(finalPath);
     };
-
     const abort = () => {
-      releaseLock();
+      if (finished) return;
+      finish();
       try { fs.unlinkSync(tmpPath); } catch {}
     };
 
+    const commit = (metadata) => {
+      if (finished) throw new Error('Write was aborted');
+      try {
+        let replaceMeta;
+        if (chunkIndex != null) {
+          // Write/update chunk metadata
+          const metaPath = this._chunkMetaPath(key);
+          const existing = this._readMeta(metaPath);
+          // Chunks without readable metadata may belong to another version
+          if (!existing) this._deleteChunks(key);
+          replaceMeta = this._prepareMeta(metaPath, this._mergeChunkMeta(existing, metadata));
+        } else {
+          const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
+          replaceMeta = this._prepareMeta(metaPath, {
+            size: metadata.size || 0,
+            contentType: metadata.contentType || 'application/octet-stream',
+            md5: metadata.md5 || null,
+            createdAt: Date.now(),
+          });
+        }
+        fs.renameSync(tmpPath, finalPath);
+        replaceMeta();
+      } finally {
+        abort(); // releases the lock; the temp file is gone unless this failed
+      }
+    };
+
     return { writeStream, commit, abort };
+  }
+
+  /** Delete the finished chunks of a file, not those being written */
+  _deleteChunks(key) {
+    const dir = path.join(this.storeDir, keyToRelative(key));
+    for (const name of fs.readdirSync(dir)) {
+      if (/^chunk-\d+\.bin$/.test(name)) fs.unlinkSync(path.join(dir, name));
+    }
   }
 
   // ── Delete operations ─────────────────────────────────────────────

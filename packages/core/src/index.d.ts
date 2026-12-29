@@ -42,6 +42,7 @@ export class PlayerCore {
   collect(): Promise<void>;
   setClient(xmds: any): void;
   collectNow(): Promise<void>;
+  retryDownloads(): void;
   collectOffline(): void;
 
   getNextLayout(): { layoutId: number; layoutFile: string } | null;

@@ -27,6 +27,33 @@ function formatBytes(bytes) {
   return `${value.toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
 }
 
+/**
+ * Tell which stored files the required files refer to. When in doubt a file is
+ * required: what does not match can be deleted.
+ *
+ * The local server lists files by their address on the CMS, split into type and
+ * id: 'player/api/v2/media/file' + '42.mp4', 'player/api/v2/widgets/100/5' + '9'.
+ *
+ * @param {Array<{id: string, saveAs?: string, path?: string}>} requiredFiles
+ * @returns {(file: {id: string, type: string}) => boolean}
+ */
+function requiredFileMatcher(requiredFiles) {
+  const ids = new Set(requiredFiles.map(f => String(f.id)));
+  const names = new Set(requiredFiles.flatMap(f => [f.saveAs, (f.path || '').split('?')[0].split('/').pop()]));
+
+  return ({ id, type }) => {
+    const name = String(id);
+    // Fonts, scripts and styles are shared by widgets and referenced from their HTML
+    if (type === 'static' || type.endsWith('/dependencies')) return true;
+    // Widget HTML belongs to a layout: "layoutId/regionId/widgetId"
+    if (type === 'widget') return ids.has(name.split('/')[0]);
+    const parent = type.match(/\/(?:widgets|datasets)\/([^/]+)/);
+    if (parent) return ids.has(parent[1]);
+    // Media are stored as "42.mp4" and listed as 42
+    return ids.has(name) || names.has(name) || ids.has(name.match(/^\d+/)?.[0]);
+  };
+}
+
 export class CacheAnalyzer {
   /**
    * @param {import('./store-client.js').StoreClient} cache - StoreClient instance
@@ -48,32 +75,10 @@ export class CacheAnalyzer {
     const cachedFiles = await this.cache.list();
     const storage = await this._getStorageEstimate();
 
-    // Build set of required file IDs (as strings for consistent comparison)
-    const requiredIds = new Set(requiredFiles.map(f => String(f.id)));
-
-    // Categorize cached files
     const required = [];
     const orphaned = [];
-
-    for (const file of cachedFiles) {
-      if (requiredIds.has(String(file.id))) {
-        required.push(file);
-      } else if (file.type === 'widget') {
-        // Widget HTML IDs are "layoutId/regionId/widgetId" — check parent layout
-        const parentLayoutId = String(file.id).split('/')[0];
-        if (requiredIds.has(parentLayoutId)) {
-          required.push(file);
-        } else {
-          orphaned.push(file);
-        }
-      } else if (file.type === 'static') {
-        // Static files (bundle.min.js, fonts.css, fonts, images) are shared widget
-        // dependencies — never orphan them, they're referenced from widget HTML
-        required.push(file);
-      } else {
-        orphaned.push(file);
-      }
-    }
+    const isRequired = requiredFileMatcher(requiredFiles);
+    for (const file of cachedFiles) (isRequired(file) ? required : orphaned).push(file);
 
     // Sort orphaned by cachedAt ascending (oldest first — evict these first)
     orphaned.sort((a, b) => (a.cachedAt || 0) - (b.cachedAt || 0));

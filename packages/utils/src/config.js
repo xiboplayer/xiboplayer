@@ -179,8 +179,9 @@ export class Config {
 
     if (!config.hardwareKey || config.hardwareKey.length < 10) {
       log.warn('Missing/invalid hardwareKey — generating');
+      // Not backed up here: that would overwrite the key that
+      // _restoreHardwareKeyFromBackup() is about to bring back.
       config.hardwareKey = this.generateStableHardwareKey();
-      this._backupHardwareKey(config.hardwareKey);
       changed = true;
     } else {
       log.info('✓ Loaded existing hardwareKey:', config.hardwareKey);
