@@ -94,6 +94,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `xmrCmsKey` | string | null | XMR authentication key |
 | `preventSleep` | boolean | true | Keep screen awake |
 | `screenshotInterval` | number | 120 | Seconds between screenshots |
+| `screenshotSize` | number | 0 | Pixels of the largest side of a screenshot (0: size of the screen) |
 | `downloadStartWindow` | string | null | Download window start (HH:MM) |
 | `downloadEndWindow` | string | null | Download window end (HH:MM) |
 | `maxConcurrentDownloads` | number | null | Files downloaded at the same time (null: the player decides) |

@@ -17,6 +17,7 @@ import { FaultList } from '@xiboplayer/stats';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { startHeartbeat } from './heartbeat.js';
 import { applyPlayerArea } from './player-area.js';
+import { limitScreenshot } from './screenshot-size.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
@@ -2789,6 +2790,7 @@ class PwaPlayer {
         base64 = await this.captureHtml2CanvasIsolated();
       }
 
+      base64 = await limitScreenshot(base64, this.displaySettings?.getSetting('screenshotSize'));
       const success = await this.xmds.submitScreenShot(base64);
       if (success) {
         log.info(`Screenshot submitted (${this._screenshotMethod})`);

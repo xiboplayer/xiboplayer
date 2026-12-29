@@ -618,4 +618,25 @@ describe('DisplaySettings CMS profile', () => {
       expect(settings.getSetting('maxConcurrentDownloads')).toBe(1);
     });
   });
+
+  describe('screenshot size', () => {
+    it('is the size of the screen when not set, empty or 0', () => {
+      for (const screenShotSize of [undefined, '', '0']) {
+        settings.applySettings({ screenShotSize });
+        expect(settings.getSetting('screenshotSize')).toBe(0);
+      }
+    });
+
+    it('takes the pixels of the largest side', () => {
+      settings.applySettings({ screenShotSize: '200' });
+      expect(settings.getSetting('screenshotSize')).toBe(200);
+      settings.applySettings({ ScreenShotSize: '640' });
+      expect(settings.getSetting('screenshotSize')).toBe(640);
+    });
+
+    it('ignores the option numbers of the webOS, Tizen and ChromeOS profiles', () => {
+      settings.applySettings({ screenShotSize: '1' });
+      expect(settings.getSetting('screenshotSize')).toBe(0);
+    });
+  });
 });
