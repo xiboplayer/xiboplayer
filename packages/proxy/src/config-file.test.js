@@ -2,10 +2,12 @@
 // Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
 // @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { createProxyApp } from './proxy.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 
@@ -158,5 +160,21 @@ describe('the local server with a damaged config.json', () => {
     fs.writeFileSync(file, '{"cmsUrl":"https://cm');
     await withServer({}, (send) => send('POST', '/config', { sync: { syncGroupId: 1 } }));
     expect(fs.readFileSync(file, 'utf8')).toBe('{"cmsUrl":"https://cm');
+  });
+});
+
+describe('the package exports', () => {
+  it('give the helper to a CommonJS program, such as the main process of Electron', () => {
+    writeConfigFile(file, CONFIG);
+    const program = `
+      const { loadConfigFile, writeConfigFile } = require('@xiboplayer/proxy/config-file');
+      const { config, source } = loadConfigFile(process.argv[1]);
+      writeConfigFile(process.argv[1], { ...config, displayName: source });
+      import('@xiboplayer/proxy').then((all) => process.exit(all.loadConfigFile === loadConfigFile ? 0 : 1));`;
+    const { status, stderr } = spawnSync(process.execPath, ['--input-type=commonjs', '-e', program, file], {
+      cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8',
+    });
+    expect(status, stderr).toBe(0);
+    expect(read(file)).toEqual({ ...CONFIG, displayName: 'file' });
   });
 });
