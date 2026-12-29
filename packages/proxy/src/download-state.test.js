@@ -169,3 +169,22 @@ describe('changed files', () => {
     expect(cmsHits).toBe(1);
   });
 });
+
+describe('files the CMS wants deleted', () => {
+  it('are found by the name they were stored under', async () => {
+    const other = `${API.slice(1)}/media/file/42.png`;
+    await get();
+    await get({}, other);
+    expect(await store.remove([{ id: '9', storedAs: '9.mp4' }])).toEqual({ deleted: 1, total: 1 });
+    await expectState(KEY, {}, { complete: false });
+    await expectState(other, {}, { complete: true });
+  });
+
+  it('must be plain file names', async () => {
+    await get();
+    for (const storedAs of ['../file', '..', '.', '/', 'a/../9.mp4', '../../../../../../cache']) {
+      expect(await store.remove([{ id: '9', storedAs }]), storedAs).toEqual({ deleted: 0, total: 1 });
+    }
+    await expectState(KEY, {}, { complete: true });
+  });
+});

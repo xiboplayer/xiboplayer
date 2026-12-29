@@ -471,10 +471,6 @@ export class PlayerCore extends EventEmitter {
         // Cache required files for offline use
         this._offlineSave('requiredFiles', rfResult);
 
-        if (purgeItems.length > 0) {
-          this.emit(E.PURGE_REQUEST, purgeItems);
-        }
-
         // Get schedule (skip if CRC unchanged)
         if (!this._lastCheckSchedule || this._lastCheckSchedule !== checkSchedule) {
           log.debug('Collection step: schedule');
@@ -485,6 +481,13 @@ export class PlayerCore extends EventEmitter {
           this._applyNewSchedule(schedule);
           this.logUpcomingTimeline();
         }
+
+        // The schedule in use now matches this file list: delete what the CMS
+        // wants gone, except anything the player still needs
+        const inUse = new Set([...this.schedule.getDependantsMap().values()].flat());
+        for (const f of files) inUse.add(f.saveAs || (f.path || '').split('?')[0].split('/').pop());
+        const unused = purgeItems.filter(item => !inUse.has(item.storedAs));
+        if (unused.length > 0) this.emit(E.PURGE_REQUEST, unused);
 
         log.debug('Collection step: download-request + mediaInventory');
         const currentLayouts = this.schedule.getCurrentLayouts();

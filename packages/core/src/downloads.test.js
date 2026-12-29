@@ -82,3 +82,37 @@ describe('download requests', () => {
     expect(reset).not.toHaveBeenCalled();
   });
 });
+
+describe('files the CMS wants deleted', () => {
+  const item = (id) => ({ id, storedAs: `${id}.png` });
+  let purged;
+  beforeEach(() => {
+    purged = vi.fn();
+    core.on('purge-request', purged);
+    xmds.requiredFiles.mockResolvedValue({ files: FILES, purge: [item('7')] });
+  });
+
+  it('are deleted once the new schedule is in use', async () => {
+    await core.collect();
+    expect(purged).toHaveBeenCalledExactlyOnceWith([item('7')]);
+    expect(core.schedule.setSchedule).toHaveBeenCalledBefore(purged);
+  });
+
+  it('are kept while the old schedule may still need them', async () => {
+    xmds.schedule.mockRejectedValueOnce(new Error('network'));
+    await core.collect().catch(() => {});
+    expect(purged).not.toHaveBeenCalled();
+    await core.collect();
+    expect(purged).toHaveBeenCalledTimes(1);
+  });
+
+  it('are kept when the player still needs them', async () => {
+    core.schedule.getDependantsMap = () => new Map([[100, ['8.png']]]);
+    xmds.requiredFiles.mockResolvedValue({
+      files: [...FILES, { id: '9', type: 'media', saveAs: null, path: '/player/api/v2/media/file/9.png' }],
+      purge: [item('1'), item('7'), item('8'), item('9')],
+    });
+    await core.collect();
+    expect(purged).toHaveBeenCalledExactlyOnceWith([item('7')]);
+  });
+});

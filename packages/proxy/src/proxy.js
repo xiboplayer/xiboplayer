@@ -1142,7 +1142,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     let deleted = 0;
     for (const file of files) {
-      const key = file.key || `${file.type}/${file.id}`;
+      // The CMS names the files to delete as { id, storedAs }
+      const named = file.storedAs && path.basename(file.storedAs) === file.storedAs && !/^\.*$/.test(file.storedAs);
+      const key = file.key || (named ? `${STORE_PREFIX}/media/file/${file.storedAs}` : `${file.type}/${file.id}`);
       if (store.delete(key)) {
         deleted++;
         logStore.info(`Deleted: ${key}`);
