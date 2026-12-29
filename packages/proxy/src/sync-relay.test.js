@@ -14,9 +14,9 @@ import { attachSyncRelay } from './sync-relay.js';
 // ── Helpers ──────────────────────────────────────────────────────
 
 /** Create an HTTP server with sync relay, return { server, wss, url } */
-function createRelay() {
+function createRelay(options) {
   const server = http.createServer();
-  const wss = attachSyncRelay(server);
+  const wss = attachSyncRelay(server, options);
 
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -320,5 +320,45 @@ describe('SyncRelay', () => {
     expect(msg.type).toBe('layout-change');
     expect(msg.layoutId).toBe('42');
     expect(typeof msg.showAt).toBe('number');
+  });
+
+  describe('with a secret', () => {
+    it('ignores clients that have not joined with it', async () => {
+      const relay = await createRelay({ secret: 'k' });
+      server = relay.server;
+      const [member, peer, stranger] = await Promise.all([connect(relay.url), connect(relay.url), connect(relay.url)]);
+      send(member, { type: 'join', syncGroup: 'g', token: 'k' });
+      send(peer, { type: 'join', syncGroup: 'g', token: 'k' });
+      await tick();
+      const received = { member: [], peer: [], stranger: [] };
+      member.on('message', (d) => received.member.push(JSON.parse(d)));
+      peer.on('message', (d) => received.peer.push(JSON.parse(d)));
+      stranger.on('message', (d) => received.stranger.push(JSON.parse(d)));
+
+      send(stranger, { type: 'layout-change', layoutId: '666' });
+      await tick();
+      send(member, { type: 'layout-change', layoutId: '1' });
+      await tick();
+
+      expect(received).toEqual({ member: [], peer: [{ type: 'layout-change', layoutId: '1' }], stranger: [] });
+      for (const ws of [member, peer, stranger]) ws.close();
+    });
+
+    it('stops relaying for a client that then sends a wrong token', async () => {
+      const relay = await createRelay({ secret: 'k' });
+      server = relay.server;
+      const [member, bad] = await Promise.all([connect(relay.url), connect(relay.url)]);
+      send(member, { type: 'join', syncGroup: 'g', token: 'k' });
+      await tick();
+      const received = [];
+      member.on('message', (d) => received.push(JSON.parse(d)));
+      const closed = new Promise((resolve) => { bad.on('close', resolve); });
+      send(bad, { type: 'join', syncGroup: 'g', token: 'wrong' });
+      send(bad, { type: 'layout-change', layoutId: '666' });
+      expect(await closed).toBe(4001);
+      await tick();
+      expect(received).toEqual([]);
+      member.close();
+    });
   });
 });

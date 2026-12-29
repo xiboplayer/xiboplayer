@@ -86,6 +86,9 @@ export function attachSyncRelay(server, { secret } = {}) {
         return; // Don't broadcast join messages
       }
 
+      // With a secret, only clients that joined with it take part
+      if (secret && !ws.syncGroup) return;
+
       // Broadcast to same-group peers only
       const peers = ws.syncGroup ? groups.get(ws.syncGroup) : wss.clients;
       if (!peers) return;
