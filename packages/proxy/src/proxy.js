@@ -38,11 +38,35 @@ const HTTP_COMMAND_ANSWER_LIMIT = 64 * 1024;
 
 const SKIP_HEADERS = ['transfer-encoding', 'connection', 'content-encoding', 'content-length'];
 
-/** Parse a Range header into { start, end } byte offsets. */
-function parseRange(rangeHeader, totalSize) {
-  const parts = rangeHeader.replace(/bytes=/, '').split('-');
-  const start = parseInt(parts[0], 10);
-  const end = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
+/**
+ * The part of a file that a Range header asks for.
+ * @returns {{ start: number, end: number }|null|false} null: the whole file (no
+ *   header, or one we do not understand), false: beyond the end of the file
+ */
+function parseRange(header, size) {
+  const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec((header || '').trim()) || [];
+  if (!first && !last) return null;
+  if (first && last && Number(last) < Number(first)) return null;
+  const start = first ? Number(first) : Math.max(size - Number(last), 0);
+  const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  return start < size ? { start, end } : false;
+}
+
+/** Start the answer with a stored file or a part of it. Returns the bytes to send, or null after refusing. */
+function startFileAnswer(req, res, size, contentType) {
+  const range = parseRange(req.headers.range, size);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (range === false) {
+    res.setHeader('Content-Range', `bytes */${size}`);
+    res.status(416).end();
+    return null;
+  }
+  const { start, end } = range || { start: 0, end: size - 1 };
+  res.status(range ? 206 : 200);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Length', end - start + 1);
+  if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
   return { start, end };
 }
 
@@ -103,33 +127,17 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
   const totalSize = meta.size || 0;
   const chunkSize = meta.chunkSize;
   const numChunks = meta.numChunks;
-  const rangeHeader = req.headers.range;
 
   if (!totalSize || !chunkSize || !numChunks) {
     return res.status(500).json({ error: 'Incomplete chunk metadata' });
   }
 
-  let start = 0;
-  let end = totalSize - 1;
-  let isRange = false;
-
-  if (rangeHeader) {
-    ({ start, end } = parseRange(rangeHeader, totalSize));
-    isRange = true;
-  }
-
+  const part = startFileAnswer(req, res, totalSize, contentType);
+  if (!part) return;
+  const { start, end } = part;
   const responseLen = end - start + 1;
   const startChunk = Math.floor(start / chunkSize);
   const endChunk = Math.floor(end / chunkSize);
-
-  res.status(isRange ? 206 : 200);
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('Content-Length', responseLen);
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  if (isRange) {
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-  }
 
   // Stream chunks sequentially with backpressure handling.
   // Without backpressure, res.write() queues data in memory when the
@@ -621,7 +629,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   //
   // Chunk metadata is passed via custom X-Store-* headers from DownloadTask:
   //   X-Store-Chunk-Index, X-Store-Num-Chunks, X-Store-Chunk-Size, X-Store-MD5
-  async function cacheThrough(req, res, storeKey, cmsPath, { ttl = Infinity } = {}) {
+  function cacheThrough(req, res, storeKey, cmsPath, options) {
+    serveOrFetch(req, res, storeKey, cmsPath, options).catch((err) => {
+      logFile.error(`Failed: ${storeKey} — ${err.message}`);
+      failTransfer(res, 'Internal error');
+    });
+  }
+
+  async function serveOrFetch(req, res, storeKey, cmsPath, { ttl = Infinity } = {}) {
     // 1. Store hit → serve from disk (with optional TTL check)
     if (store) {
       let info;
@@ -890,53 +905,20 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const filePath = store.getPath(storeKey);
     if (!filePath) return res.status(404).end();
 
-    const fileSize = meta.size || fs.statSync(filePath).size;
-    const rangeHeader = req.headers.range;
-
-    if (rangeHeader) {
-      const { start, end } = parseRange(rangeHeader, fileSize);
-      const chunkLen = end - start + 1;
-
-      res.status(206);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Length', chunkLen);
-      res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-
-      const stream = store.getReadStream(storeKey, { start, end });
-      try {
-        pipeline(stream, res, (err) => {
-          if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-            logStore.error(`Stream error serving ${storeKey}: ${err.message}`);
-          }
-        });
-      } catch (err) {
-        if (err.code !== 'ERR_STREAM_UNABLE_TO_PIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-          logStore.error(`Pipe setup error for ${storeKey}: ${err.message}`);
+    const part = startFileAnswer(req, res, fs.statSync(filePath).size, contentType);
+    if (!part) return;
+    try {
+      // An empty file has no last byte to name
+      pipeline(store.getReadStream(storeKey, part.end >= part.start ? part : undefined), res, (err) => {
+        if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+          logStore.error(`Stream error serving ${storeKey}: ${err.message}`);
         }
-        // Client disconnected between guard and pipeline — silently drop.
+      });
+    } catch (err) {
+      if (err.code !== 'ERR_STREAM_UNABLE_TO_PIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+        logStore.error(`Pipe setup error for ${storeKey}: ${err.message}`);
       }
-    } else {
-      res.status(200);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Length', fileSize);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-
-      const stream = store.getReadStream(storeKey);
-      try {
-        pipeline(stream, res, (err) => {
-          if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-            logStore.error(`Stream error serving ${storeKey}: ${err.message}`);
-          }
-        });
-      } catch (err) {
-        if (err.code !== 'ERR_STREAM_UNABLE_TO_PIPE' && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-          logStore.error(`Pipe setup error for ${storeKey}: ${err.message}`);
-        }
-        // Client disconnected between guard and pipeline — silently drop.
-      }
+      // Client disconnected between guard and pipeline — silently drop.
     }
   }
 

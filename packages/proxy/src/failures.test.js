@@ -143,3 +143,45 @@ describe('a transfer that cannot be completed', () => {
     await expectFailure();
   });
 });
+
+describe('requests for a part of a stored file', () => {
+  const size = 5000;
+  const part = async (range) => {
+    const res = await realFetch(base + FILE, { headers: { Range: range }, signal: AbortSignal.timeout(3000) });
+    return [res.status, res.headers.get('content-range'), (await res.arrayBuffer()).byteLength];
+  };
+  const layouts = {
+    whole: () => store.put(KEY, Buffer.alloc(size, 1), {}),
+    chunked: () => [0, 1, 2, 3, 4].forEach((i) => store.putChunk(KEY, i, Buffer.alloc(1000, i), { numChunks: 5, chunkSize: 1000, size })),
+  };
+
+  it.each(Object.keys(layouts))('are answered or refused properly (%s)', async (layout) => {
+    layouts[layout]();
+    expect(await part('bytes=0-99')).toEqual([206, 'bytes 0-99/5000', 100]);
+    expect(await part('bytes=4990-')).toEqual([206, 'bytes 4990-4999/5000', 10]);
+    expect(await part('bytes=4990-9999')).toEqual([206, 'bytes 4990-4999/5000', 10]);
+    expect(await part('bytes=-10')).toEqual([206, 'bytes 4990-4999/5000', 10]);
+    expect(await part('bytes=-9999')).toEqual([206, 'bytes 0-4999/5000', 5000]);
+    for (const beyond of ['bytes=5000-', 'bytes=9999-10000', 'bytes=-0']) {
+      expect((await part(beyond)).slice(0, 2), beyond).toEqual([416, 'bytes */5000']);
+    }
+    // Not understood: the whole file, as the standard asks
+    for (const other of ['bytes=9-1', 'bytes=x-y', 'bytes=-', 'items=0-1', 'bytes=0-1,5-6']) {
+      expect(await part(other), other).toEqual([200, null, 5000]);
+    }
+  });
+});
+
+describe('an unexpected error', () => {
+  it('fails one request, not the server', async () => {
+    answer = (_req, res) => res.end('x');
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    vi.spyOn(ContentStore.prototype, 'createTempWrite').mockImplementation(() => { throw new Error('unexpected'); });
+    vi.spyOn(ContentStore.prototype, 'getMetadata').mockImplementation(() => { throw new Error('unexpected'); });
+    await expectFailure();
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    process.off('unhandledRejection', unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+});
