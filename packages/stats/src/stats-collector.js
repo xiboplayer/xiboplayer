@@ -327,7 +327,8 @@ export class StatsCollector {
 
   /** @see deleteByIds in @xiboplayer/utils/idb */
   _deleteByIds(storeName, records) {
-    return deleteByIds(this.db, storeName, records.map(r => r.id));
+    // An aggregated record stands for all the rows it was built from
+    return deleteByIds(this.db, storeName, records.flatMap(r => r._rawIds ?? [r.id]));
   }
 
   /**

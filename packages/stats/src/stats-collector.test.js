@@ -604,6 +604,30 @@ describe('formatStats', () => {
   });
 });
 
+describe('Aggregated submission', () => {
+  it('should send each play once', async () => {
+    const collector = new StatsCollector('aggregate-once');
+    await collector.init();
+    await collector.clearAllStats();
+    const hour = new Date('2026-02-10T12:00:00Z').getTime();
+    for (let i = 0; i < 5; i++) {
+      await collector._saveStat({
+        type: 'layout', layoutId: 1, scheduleId: 2, count: 1, duration: 10, submitted: 0,
+        start: new Date(hour + i * 60000), end: new Date(hour + i * 60000 + 10000),
+      });
+    }
+
+    let plays = 0;
+    for (let collect = 0; collect < 5; collect++) {
+      const stats = await collector.getAggregatedStatsForSubmission(50);
+      plays += stats.reduce((sum, s) => sum + s.count, 0);
+      await collector.clearSubmittedStats(stats);
+    }
+    expect(plays).toBe(5);
+    expect(await collector.getAllStats()).toEqual([]);
+  });
+});
+
 describe('_splitAtHourBoundaries', () => {
   let collector;
 
