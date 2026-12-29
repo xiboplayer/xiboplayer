@@ -276,6 +276,10 @@ export const Transitions = {
   }
 };
 
+// Elements of a widget that react to a tap themselves
+const WIDGET_CONTROLS = 'a[href], button, input, select, textarea, label, summary, '
+  + 'video[controls], audio[controls], [onclick], [role="button"], [contenteditable]';
+
 /**
  * RendererLite - Lightweight XLF renderer
  */
@@ -1249,6 +1253,8 @@ export class RendererLite {
       }
     }
 
+    if (touchActionCount > 0) this._forwardIframeClicks();
+
     this.setupKeyboardListener(allKeyboardActions);
 
     if (touchActionCount > 0 || allKeyboardActions.length > 0) {
@@ -1281,6 +1287,41 @@ export class RendererLite {
     element.addEventListener('click', handler);
     if (!element._actionHandlers) element._actionHandlers = [];
     element._actionHandlers.push(handler);
+  }
+
+  /**
+   * Clicks inside an iframe do not reach this document, so touch actions on
+   * the widget, its region or the layout would never fire. Repeat them on the
+   * iframe element, except those the widget uses itself (links, buttons, or
+   * anything that prevents the default action).
+   */
+  _forwardIframeClicks() {
+    for (const [, region] of this.regions) {
+      for (const [widgetId, widgetEl] of region.widgetElements) {
+        if (widgetEl.tagName !== 'IFRAME' || widgetEl._stopClickForwarding) continue;
+
+        const forward = (event) => {
+          if (event.defaultPrevented || event.target.closest?.(WIDGET_CONTROLS)) return;
+          widgetEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        };
+        let doc = null;
+        const listen = () => {
+          doc = widgetEl.contentDocument; // null for a page from another site
+          doc?.addEventListener('click', forward);
+        };
+        const onLoad = () => {
+          listen();
+          if (!doc) this.log.warn(`Widget ${widgetId} shows another site: touch actions cannot fire over it`);
+        };
+        listen();
+        widgetEl.addEventListener('load', onLoad);
+        widgetEl._stopClickForwarding = () => {
+          widgetEl.removeEventListener('load', onLoad);
+          doc?.removeEventListener('click', forward);
+          delete widgetEl._stopClickForwarding;
+        };
+      }
+    }
   }
 
   /**
@@ -1372,6 +1413,7 @@ export class RendererLite {
       this._cleanElementActionHandlers(region.element);
       for (const [, widgetEl] of region.widgetElements) {
         this._cleanElementActionHandlers(widgetEl);
+        widgetEl._stopClickForwarding?.();
       }
     }
     this.removeKeyboardListener();
