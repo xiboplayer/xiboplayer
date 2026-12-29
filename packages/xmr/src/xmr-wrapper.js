@@ -7,7 +7,7 @@
  * push commands from CMS via WebSocket.
  *
  * Connection lifecycle is delegated to XmrClient, which has a
- * built-in 60s health-check interval that reconnects automatically.
+ * health check that reconnects automatically.
  * This wrapper only routes events to player callbacks.
  *
  * Supported commands:
@@ -47,7 +47,7 @@ export class XmrWrapper {
    * Initialize and start XMR connection.
    *
    * Creates a single Xmr instance and lets the framework manage
-   * reconnection via its internal 60s health-check timer.
+   * reconnection via its internal health-check timer.
    * Calling start() again on an already-running instance is safe —
    * the framework skips if already connected to the same URL.
    *
@@ -74,7 +74,7 @@ export class XmrWrapper {
       return true;
     } catch (error) {
       log.warn('Failed to start:', error.message);
-      log.info('Framework will retry automatically every 60s');
+      log.info('Will retry automatically');
 
       return false;
     }
@@ -281,7 +281,7 @@ export class XmrWrapper {
 
   /**
    * Stop XMR connection and clean up the framework instance.
-   * The framework's internal 60s timer is cleared when the instance
+   * The framework's internal timer is cleared when the instance
    * is discarded, so no reconnection will occur after stop().
    */
   async stop() {

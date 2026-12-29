@@ -2,6 +2,15 @@ import { createLogger } from '@xiboplayer/utils';
 
 const log = createLogger('XmrClient');
 
+// The relay sends a heartbeat every 30s: after three missed ones the
+// connection is dead, even if the socket has not noticed.
+const MAX_SILENCE_MS = 90_000;
+const CHECK_INTERVAL_MS = 15_000;
+// Wait before reconnecting: random, up to this, doubled after each failure,
+// so that all players do not return at once when the relay restarts.
+const RETRY_BASE_MS = 30_000;
+const RETRY_MAX_MS = 300_000;
+
 /**
  * Native XMR (Xibo Message Relay) WebSocket Client
  *
@@ -25,6 +34,8 @@ export class XmrClient {
     this.isConnected = false;
     this.isConnectionWanted = false;
     this.lastMessageAt = 0;
+    this._failures = 0; // connections lost since the last message received
+    this._retryAt = 0; // performance.now(): not affected by clock corrections
     this._interval = null;
     this._listeners = new Map(); // event → Set<callback>
   }
@@ -61,16 +72,15 @@ export class XmrClient {
   }
 
   /**
-   * Initialize the reconnect interval (60s health check).
-   * Same cadence as upstream framework.
+   * Initialize the health check, which replaces a dead or lost connection.
    */
   async init() {
     if (this._interval) return;
     this._interval = setInterval(() => {
-      if (this.isConnectionWanted && !this.isActive()) {
-        this.start(this.url || 'DISABLED', this.cmsKey || 'n/a');
-      }
-    }, 60_000);
+      if (!this.isConnectionWanted || this.isActive() || performance.now() < this._retryAt) return;
+      if (this.isConnected) log.warn('No heartbeat from the relay, reconnecting');
+      this.start(this.url || 'DISABLED', this.cmsKey || 'n/a');
+    }, CHECK_INTERVAL_MS);
   }
 
   /**
@@ -84,6 +94,7 @@ export class XmrClient {
     this.isConnectionWanted = true;
 
     this._closeSocket();
+    this._retryAt = performance.now() + RETRY_BASE_MS; // time for this attempt to open
 
     let socket;
     try {
@@ -111,6 +122,8 @@ export class XmrClient {
     socket.addEventListener('close', () => {
       if (this.socket !== socket) return;
       this.isConnected = false;
+      this._retryAt = performance.now() + Math.random() * Math.min(RETRY_BASE_MS * 2 ** this._failures, RETRY_MAX_MS);
+      this._failures++;
       this.emit('disconnected');
     });
 
@@ -122,6 +135,7 @@ export class XmrClient {
     socket.addEventListener('message', (event) => {
       if (this.socket !== socket) return;
       this.lastMessageAt = Date.now();
+      this._failures = 0;
 
       // Heartbeat
       if (event.data === 'H') return;
@@ -136,7 +150,11 @@ export class XmrClient {
           const created = Date.parse(message.createdDt);
           if (!isNaN(created)) {
             const expiresAt = created + parseInt(message.ttl) * 1000;
-            if (expiresAt < Date.now()) return; // expired
+            if (expiresAt < Date.now()) {
+              const age = Math.round((Date.now() - created) / 1000);
+              log.warn(`Ignoring ${message.action}: sent ${age}s ago, valid for ${message.ttl}s (is the clock right?)`);
+              return;
+            }
           }
         }
 
@@ -184,10 +202,10 @@ export class XmrClient {
   }
 
   /**
-   * Check if the connection is active (connected + message within 15min).
+   * Check if the connection is active (connected + message or heartbeat within 90s).
    * @returns {boolean}
    */
   isActive() {
-    return this.isConnected && (Date.now() - this.lastMessageAt) < 15 * 60 * 1000;
+    return this.isConnected && (Date.now() - this.lastMessageAt) < MAX_SILENCE_MS;
   }
 }

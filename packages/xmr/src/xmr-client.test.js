@@ -204,6 +204,17 @@ describe('XmrClient', () => {
       expect(spy).not.toHaveBeenCalled();
     });
 
+    it('should log expired messages, so a wrong player clock can be noticed', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      getSocket()._message(JSON.stringify({
+        action: 'collectNow',
+        createdDt: new Date(Date.now() - 180_000).toISOString(),
+        ttl: '120',
+      }));
+      expect(warn.mock.calls.flat().join(' ')).toMatch(/collectNow.*180s/);
+      warn.mockRestore();
+    });
+
     it('should emit messages without TTL fields (no expiry check)', () => {
       const spy = vi.fn();
       client.on('collectNow', spy);
@@ -272,12 +283,14 @@ describe('XmrClient', () => {
       expect(client.isActive()).toBe(true);
     });
 
-    it('should return false after 15min silence', async () => {
+    it('should return false after three missed heartbeats (one every 30s)', async () => {
       await client.start('wss://xmr.example.com', 'cms-key');
       getSocket()._open();
 
-      vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+      vi.advanceTimersByTime(85_000);
+      expect(client.isActive()).toBe(true);
 
+      vi.advanceTimersByTime(10_000);
       expect(client.isActive()).toBe(false);
     });
 
@@ -287,20 +300,80 @@ describe('XmrClient', () => {
   });
 
   describe('Reconnect interval', () => {
-    it('should call start() every 60s when connection wanted but inactive', async () => {
+    it('should replace a silent connection within two minutes', async () => {
+      const disconnected = vi.fn();
+      client.on('disconnected', disconnected);
+      await client.init();
+      await client.start('wss://xmr.example.com', 'cms-key');
+      getSocket()._open(); // then the router restarts: no close event, no heartbeat
+
+      vi.advanceTimersByTime(120_000);
+
+      expect(MockWebSocket.instances.length).toBeGreaterThan(1);
+      expect(disconnected).toHaveBeenCalledTimes(1);
+    });
+
+    it('should keep a connection that gets heartbeats', async () => {
       await client.init();
       await client.start('wss://xmr.example.com', 'cms-key');
       getSocket()._open();
 
-      // Advance past 15min to make isActive() false
-      vi.advanceTimersByTime(15 * 60 * 1000 + 1);
-      // Force disconnect state
-      client.isConnected = false;
+      for (let i = 0; i < 20; i++) {
+        vi.advanceTimersByTime(30_000);
+        getSocket()._message('H');
+      }
 
-      const instancesBefore = MockWebSocket.instances.length;
-      vi.advanceTimersByTime(60_000);
+      expect(MockWebSocket.instances).toHaveLength(1);
+    });
 
-      expect(MockWebSocket.instances.length).toBeGreaterThan(instancesBefore);
+    it('should wait longer after each failure, and less again once connected', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(1);
+      await client.init();
+      await client.start('wss://xmr.example.com', 'cms-key');
+
+      const attemptsIn = (ms) => {
+        let attempts = 0;
+        for (let t = 0; t < ms; t += 1000) {
+          const before = MockWebSocket.instances.length;
+          vi.advanceTimersByTime(1000);
+          if (MockWebSocket.instances.length > before) {
+            attempts++;
+            getSocket().close(); // relay still down
+          }
+        }
+        return attempts;
+      };
+      getSocket().close();
+      const firstHour = attemptsIn(3600_000);
+      expect(firstHour).toBeGreaterThanOrEqual(12); // at least every 5 minutes
+      expect(firstHour).toBeLessThan(20); // a fixed 60s would be 60
+
+      await client.start('wss://xmr.example.com', 'cms-key');
+      getSocket()._open();
+      getSocket()._message('H');
+      getSocket().close();
+      expect(attemptsIn(45_000)).toBe(1);
+      Math.random.mockRestore();
+    });
+
+    it('should spread the reconnections of many players', async () => {
+      const waits = [];
+      for (const random of [0, 0.9]) {
+        vi.spyOn(Math, 'random').mockReturnValue(random);
+        const player = new XmrClient('ch');
+        await player.init();
+        await player.start('wss://xmr.example.com', 'cms-key');
+        const socket = getSocket();
+        socket._open();
+        socket._message('H');
+        socket.close();
+        let seconds = 0;
+        while (getSocket() === socket) { vi.advanceTimersByTime(1000); seconds++; }
+        waits.push(seconds);
+        await player.stop();
+        Math.random.mockRestore();
+      }
+      expect(waits[1]).toBeGreaterThan(waits[0]);
     });
 
     it('should not reconnect if stop() was called', async () => {
