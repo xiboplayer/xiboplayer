@@ -135,6 +135,26 @@ describe('XmrClient', () => {
       expect(first.readyState).toBe(3); // CLOSED
       expect(MockWebSocket.instances).toHaveLength(2);
     });
+
+    it('should ignore late events of a replaced socket', async () => {
+      const events = [];
+      client.on('connected', () => events.push('connected'));
+      client.on('disconnected', () => events.push('disconnected'));
+      client.on('collectNow', () => events.push('collectNow'));
+
+      await client.start('wss://xmr.example.com', 'cms-key');
+      const first = getSocket();
+      first.close = vi.fn(); // a real socket reports the close later
+      first._open();
+      await client.start('wss://xmr.example.com', 'cms-key');
+      getSocket()._open();
+      expect(events).toEqual(['connected', 'disconnected', 'connected']);
+
+      first._message('{"action":"collectNow"}');
+      first._fire('close', {});
+      expect(client.isConnected).toBe(true);
+      expect(events).toEqual(['connected', 'disconnected', 'connected']);
+    });
   });
 
   describe('Message handling', () => {

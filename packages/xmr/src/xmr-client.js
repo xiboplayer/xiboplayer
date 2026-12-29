@@ -83,22 +83,22 @@ export class XmrClient {
     this.cmsKey = cmsKey;
     this.isConnectionWanted = true;
 
-    // Close existing socket if any
-    if (this.socket) {
-      try { this.socket.close(); } catch (_) { /* ignore */ }
-      this.socket = null;
-      this.isConnected = false;
-    }
+    this._closeSocket();
 
+    let socket;
     try {
-      this.socket = new WebSocket(url);
+      socket = new WebSocket(url);
     } catch (e) {
       this.emit('error', 'Failed to connect');
       return;
     }
+    this.socket = socket;
 
-    this.socket.addEventListener('open', () => {
-      this.socket.send(JSON.stringify({
+    // Each listener ignores a socket that was replaced: its events can
+    // arrive after the new one is open.
+    socket.addEventListener('open', () => {
+      if (this.socket !== socket) return;
+      socket.send(JSON.stringify({
         type: 'init',
         key: this.cmsKey,
         channel: this.channel,
@@ -108,16 +108,19 @@ export class XmrClient {
       this.emit('connected');
     });
 
-    this.socket.addEventListener('close', () => {
+    socket.addEventListener('close', () => {
+      if (this.socket !== socket) return;
       this.isConnected = false;
       this.emit('disconnected');
     });
 
-    this.socket.addEventListener('error', () => {
+    socket.addEventListener('error', () => {
+      if (this.socket !== socket) return;
       this.emit('error', 'error');
     });
 
-    this.socket.addEventListener('message', (event) => {
+    socket.addEventListener('message', (event) => {
+      if (this.socket !== socket) return;
       this.lastMessageAt = Date.now();
 
       // Heartbeat
@@ -145,6 +148,17 @@ export class XmrClient {
     });
   }
 
+  /** Close the current socket, if any, and report the disconnection now */
+  _closeSocket() {
+    const socket = this.socket;
+    if (!socket) return;
+    const wasConnected = this.isConnected;
+    this.socket = null;
+    this.isConnected = false;
+    try { socket.close(); } catch (_) { /* ignore */ }
+    if (wasConnected) this.emit('disconnected');
+  }
+
   /**
    * Stop the connection and clear the reconnect interval.
    */
@@ -154,11 +168,7 @@ export class XmrClient {
       clearInterval(this._interval);
       this._interval = null;
     }
-    if (this.socket) {
-      this.socket.close();
-      this.socket = null;
-      this.isConnected = false;
-    }
+    this._closeSocket();
   }
 
   /**
