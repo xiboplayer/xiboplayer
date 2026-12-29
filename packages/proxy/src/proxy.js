@@ -28,6 +28,7 @@ import { getHardwareConfig } from './hardware.js';
 import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
+import { fetchXmdsFile, parseGetFileHeader } from './xmds-file.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
 // the launcher and is changed by editing the file.
@@ -673,6 +674,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     return true;
   }
 
+  /** Content type by file name, for files that come without one. Express knows the names. */
+  function typeByName(res, storeKey) {
+    if (storeKey.startsWith(`${STORE_PREFIX}/layouts/`)) return 'application/xml';
+    const type = res.type(path.extname(storeKey)).get('Content-Type');
+    res.removeHeader('Content-Type');
+    return type;
+  }
+
   // ─── Cache-through helper ─────────────────────────────────────────
   // Serve from store on hit. On miss, fetch from CMS and tee-stream to
   // disk + client simultaneously — zero buffering.
@@ -737,10 +746,20 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       return res.status(503).json({ error: 'The file arrived damaged, waiting before the next try' });
     }
 
+    // Without HTTP downloads on the CMS, the page says what to ask GetFile for
+    let soapFile = null;
+    if (req.headers['x-cms-get-file']) {
+      try {
+        soapFile = parseGetFileHeader(req.headers['x-cms-get-file']);
+      } catch (_) {
+        return res.status(400).json({ error: 'Invalid X-Cms-Get-File header' });
+      }
+    }
+
     // Use direct CMS download URL if provided (XMDS signed URLs)
     const directUrl = req.headers['x-cms-download-url'];
     const fullUrl = directUrl || `${cmsUrl}${cmsPath}`;
-    logFile.info(`Cache miss: ${storeKey} → GET ${redactUrl(fullUrl)}`);
+    logFile.info(`Cache miss: ${storeKey} → ${soapFile ? `GetFile ${soapFile.type}/${soapFile.id}` : `GET ${redactUrl(fullUrl)}`}`);
 
     const headers = { 'User-Agent': `XiboPlayer/${appVersion}` };
     headers[FORWARDED_HEADER] = '1';
@@ -758,7 +777,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     const idle = createIdleAbort(timeoutMs, downloadIdleMs, () => res.writableNeedDrain);
     try {
-      const response = await fetch(fullUrl, { headers, signal: idle.signal });
+      const response = soapFile
+        ? await fetchXmdsFile(currentPwaConfig, soapFile, parseRange(req.headers.range, soapFile.size) || null, {
+          headers: { 'User-Agent': headers['User-Agent'], [FORWARDED_HEADER]: '1' },
+          signal: idle.signal,
+          onData: idle.touch,
+          contentType: typeByName(res, storeKey),
+        })
+        : await fetch(fullUrl, { headers, signal: idle.signal });
       idle.stop();
 
       if (!response.ok && response.status !== 206) {

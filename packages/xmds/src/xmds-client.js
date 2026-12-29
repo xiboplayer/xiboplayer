@@ -292,6 +292,18 @@ export class XmdsClient {
         } else {
           file.path = `${PLAYER_API}/media/file/${file.saveAs || file.id}`;
         }
+      } else if (file.download === 'xmds' && file.path) {
+        // SENDFILE_MODE is off on the CMS: the local proxy asks GetFile for it
+        const { type, id, size, fileType } = file;
+        file.cmsGetFile = encodeURIComponent(JSON.stringify({
+          type, id, size, fileType: fileType || undefined, hardwareKey: this.config.hardwareKey,
+        }));
+        if (type === 'layout') {
+          file.path = `${PLAYER_API}/layouts/${id}`;
+        } else {
+          file.saveAs = file.saveAs || file.path; // here "path" is the stored name
+          file.path = `${PLAYER_API}/${type === 'dependency' ? 'dependencies' : 'media/file'}/${file.saveAs}`;
+        }
       }
 
       files.push(file);
