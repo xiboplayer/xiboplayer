@@ -141,6 +141,17 @@ describe('XmdsClient - RegisterDisplay commands and tags', () => {
   });
 });
 
+describe('XmdsClient - RequiredFiles', () => {
+  it('should keep the date of the data of a widget', () => {
+    const client = new XmdsClient({ cmsUrl: 'https://cms.example.com' });
+    const { files } = client.parseRequiredFilesResponse(`<files>
+      <file type="resource" id="30" layoutid="10" regionid="20" mediaid="30" updated="1767000000"/>
+      <file type="media" id="5" size="10" md5="x" download="http" path="https://cms/5.jpg"/>
+    </files>`);
+    expect(files.map(f => f.updated)).toEqual([1767000000, 0]);
+  });
+});
+
 describe('XmdsClient - URL construction', () => {
   let client;
   let mockFetch;

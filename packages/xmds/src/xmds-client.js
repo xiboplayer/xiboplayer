@@ -277,7 +277,8 @@ export class XmdsClient {
         code: fileEl.getAttribute('code'),
         layoutid: fileEl.getAttribute('layoutid'),
         regionid: fileEl.getAttribute('regionid'),
-        mediaid: fileEl.getAttribute('mediaid')
+        mediaid: fileEl.getAttribute('mediaid'),
+        updated: parseInt(fileEl.getAttribute('updated') || '0') // unix time of the widget data
       };
 
       // Rewrite XMDS download URLs to local proxy cache-through paths.

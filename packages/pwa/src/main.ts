@@ -16,6 +16,7 @@ import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { SetupOverlay } from './setup-overlay.js';
+import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_DATE__: string;
@@ -58,6 +59,7 @@ class PwaPlayer {
   private setupOverlay: SetupOverlay | null = null;
   private statsCollector: any = null;
   private logReporter: any = null;
+  private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
   private displaySettings: any = null;
   private currentScheduleId: number = -1; // Track scheduleId for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
@@ -1052,6 +1054,15 @@ class PwaPlayer {
   private setupDownloadEventHandlers() {
     this.core.on(E.FILES_RECEIVED, (files: any[]) => {
       this.updateStatus(`Downloading ${files.length} files...`);
+
+      // Over SOAP, data widgets carry their data in the HTML: fetch it again when it changes
+      this._widgetUpdated = new Map(files.filter(f => f.type === 'resource' && f.updated)
+        .map(f => [`${f.layoutid}/${f.regionid}/${f.id}`, f.updated]));
+      refreshWidgetHtml(files, {
+        read: async (key) => (await store.get(`${STORE_PREFIX}/widgets`, key))?.text() ?? null,
+        fetchHtml: (layoutId, regionId, widgetId) => this.xmds.getResource(layoutId, regionId, widgetId),
+        save: cacheWidgetHtml,
+      });
     });
 
     this.core.on(E.DOWNLOAD_REQUEST, async (groupedFiles: any) => {
@@ -2291,7 +2302,8 @@ class PwaPlayer {
                 }
 
                 if (!html) {
-                  html = await this.xmds.getResource(layoutId, regionId, widgetId);
+                  html = stampWidgetHtml(await this.xmds.getResource(layoutId, regionId, widgetId),
+                    this._widgetUpdated.get(storeId));
                   log.debug(`Retrieved widget HTML for ${type} ${widgetId} from CMS`);
                 }
                 // Always process: injects <base> tag, rewrites IC hostAddress.
