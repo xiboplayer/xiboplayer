@@ -204,6 +204,26 @@ describe('streams', () => {
       expect([segment.status, segment.headers['content-type'], segment.text]).toEqual([200, 'video/mp2t', 'segment']);
     });
 
+    it('have the keys, headers and other tracks of a playlist rewritten too', async () => {
+      const list = (rewrite) => ['#EXTM3U',
+        `#EXT-X-KEY:METHOD=AES-128,URI="${rewrite('key.bin?a=1&b=2')}",IV=0x1`,
+        `#EXT-X-MAP:URI="${rewrite('../init.mp4')}",BYTERANGE="100@0"`,
+        `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="URI=x",URI="${rewrite('https://cdn.example/audio.m3u8')}"`,
+        '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key-1",KEYFORMAT="com.apple"',
+        '#EXT-X-KEY:METHOD=AES-128,URI="data:text/plain;base64,AAAA"',
+        '#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="x",URI=""',
+        '# a comment with URI="page"', '#EXTINF:4,URI="title"', rewrite('seg 1.ts'), ''].join('\n');
+      answer = (_req, res) => res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(list((uri) => uri));
+      expect((await viaStream(at('a.m3u8'))).text)
+        .toBe(list((uri) => `/stream-proxy?url=${encodeURIComponent(new URL(uri, at('a.m3u8')).href)}`));
+    });
+
+    it('can be asked for a part of a segment', async () => {
+      answer = (req, res) => res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 2-3/10' }).end(req.headers.range);
+      const res = await viaStream(at('all.mp4'), { headers: { Range: 'bytes=2-3' } });
+      expect([res.status, res.headers['content-range'], res.text]).toEqual([206, 'bytes 2-3/10', 'bytes=2-3']);
+    });
+
     it('may be redirected, but not to this machine', async () => {
       answer = (req, res) => {
         if (req.url === '/live/self') return res.writeHead(302, { Location: `http://localhost:${port}/player/` }).end();

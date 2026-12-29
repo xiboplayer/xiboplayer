@@ -21,7 +21,7 @@ import cors from 'cors';
 const execPromise = promisify(exec);
 import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
 import { ContentStore } from './content-store.js';
-import { openStream, readText, streamType } from './stream-fetch.js';
+import { openStream, readText, rewritePlaylist, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
@@ -1117,8 +1117,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     }
     try {
       const headers = { 'User-Agent': req.headers['user-agent'] || 'XiboPlayer/1.0', [FORWARDED_HEADER]: '1' };
+      if (req.headers.range) headers.Range = req.headers.range;
       const { response, url: finalUrl } = await openStream(url, headers);
-      if (response.statusCode !== 200) {
+      if (response.statusCode !== 200 && response.statusCode !== 206) {
         response.destroy();
         logStream.warn(`${response.statusCode} ${url}`);
         return res.status(response.statusCode).end();
@@ -1136,14 +1137,15 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       // For m3u8 manifests, rewrite segment URLs to also go through the proxy
       if (/mpegurl/i.test(contentType) || finalUrl.pathname.endsWith('.m3u8')) {
         const text = await readText(response);
-        const rewritten = text.replace(/^(?!#)(\S+)/gm,
-          (line) => `/stream-proxy?url=${encodeURIComponent(new URL(line, finalUrl).href)}`);
+        const rewritten = rewritePlaylist(text, finalUrl, (address) => `/stream-proxy?url=${encodeURIComponent(address)}`);
         return res.send(rewritten);
       }
 
       // Binary segments — pipe directly
       const encoding = response.headers['content-encoding'];
       if (encoding) res.setHeader('Content-Encoding', encoding);
+      res.status(response.statusCode);
+      if (response.headers['content-range']) res.setHeader('Content-Range', response.headers['content-range']);
       pipeline(response, res, (err) => {
         if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
           logStream.error(`Stream error: ${err.message}`);

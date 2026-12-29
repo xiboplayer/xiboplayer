@@ -122,3 +122,23 @@ export function readText(response) {
   const unpack = { gzip: zlib.createGunzip, br: zlib.createBrotliDecompress, deflate: zlib.createInflate }[response.headers['content-encoding']];
   return text(unpack ? pipeline(response, unpack(), () => {}) : response);
 }
+
+/**
+ * Point every address in an HLS playlist to the proxy: the segments and
+ * variants, and the URI attribute of keys, init segments and other tracks.
+ * @param {string} playlist
+ * @param {URL} base
+ * @param {(address: string) => string} proxied
+ */
+export function rewritePlaylist(playlist, base, proxied) {
+  const rewrite = (uri) => {
+    const url = uri && URL.canParse(uri, base) ? new URL(uri, base) : null;
+    return url && url.protocol in clients ? proxied(url.href) : uri; // data: and DRM keys stay
+  };
+  return playlist.replace(/^.+$/gm, (line) => {
+    if (!line.startsWith('#')) return line.trim() ? rewrite(line.trim()) : line;
+    // Only tags with attributes (#EXT-X-…:), and only a URI that is one
+    if (!/^#EXT-X-[A-Z-]+:/.test(line)) return line;
+    return line.replace(/([:,])URI="([^"]*)"/g, (_all, before, uri) => `${before}URI="${rewrite(uri)}"`);
+  });
+}
