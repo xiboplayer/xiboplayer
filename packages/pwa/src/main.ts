@@ -1071,6 +1071,7 @@ class PwaPlayer {
         log.info('Download enqueue complete');
       } catch (error) {
         log.error('Download request failed:', error);
+        this.core.retryDownloads();
         this.updateStatus('Download failed: ' + error, 'error');
       }
     });
@@ -1628,7 +1629,10 @@ class PwaPlayer {
           await store.put(`${STORE_PREFIX}/layouts`, String(layoutId), new Blob([xlfText], { type: 'text/xml' }));
           this.notifyFileCached(String(layoutId), 'layout');
         }
-      } catch (_) {}
+        if (!resp.ok || resp.headers.get('X-Stale-Cache')) this.core.retryDownloads();
+      } catch (_) {
+        this.core.retryDownloads();
+      }
 
       if (xlfText) {
         layoutMediaMap.set(layoutId, extractMediaIdsFromXlf(xlfText, log));
@@ -1678,6 +1682,7 @@ class PwaPlayer {
         downloadManager.removeCompleted(dmKey);
       }).catch((err: any) => {
         log.error('Download failed:', file.id, err);
+        this.core.retryDownloads();
         downloadManager.removeCompleted(dmKey);
       });
       return true;

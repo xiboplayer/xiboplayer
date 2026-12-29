@@ -106,6 +106,29 @@ describe('DownloadTask', () => {
   });
 });
 
+describe('DownloadTask with a CMS that cannot deliver the new version', () => {
+  it('fails instead of taking the old version for the new one', async () => {
+    const respond = (stale) => ({
+      ok: true, status: 200,
+      headers: { get: (name) => (name === 'X-Stale-Cache' ? stale : null) },
+      blob: () => Promise.resolve(new Blob(['x'])),
+    });
+    const file = { id: '1', type: 'media', path: 'http://test.com/file.mp4', md5: 'new' };
+    vi.useFakeTimers();
+    try {
+      global.fetch = vi.fn(async () => respond('5min'));
+      const failed = expect(new DownloadTask(file).start()).rejects.toThrow('old version');
+      await vi.runAllTimersAsync();
+      await failed;
+
+      global.fetch = vi.fn(async () => respond(null));
+      await expect(new DownloadTask(file).start()).resolves.toBeInstanceOf(Blob);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 // ============================================================================
 // FileDownload — Orchestrator
 // ============================================================================

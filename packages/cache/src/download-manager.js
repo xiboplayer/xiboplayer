@@ -192,6 +192,10 @@ export class DownloadTask {
         if (!response.ok && response.status !== 206) {
           throw new Error(`Fetch failed: ${response.status}`);
         }
+        // The proxy falls back to its stored copy when the CMS does not answer
+        if (this.fileInfo.md5 && response.headers?.get('X-Stale-Cache')) {
+          throw new Error('CMS unavailable, only an old version is stored');
+        }
 
         this.blob = await response.blob();
         this.state = 'complete';
