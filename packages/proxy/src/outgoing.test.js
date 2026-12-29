@@ -4,6 +4,7 @@
 //
 // Requests the local server makes for others: who may ask, and for what.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'crypto';
 import dns from 'dns';
 import fs from 'fs';
 import http from 'http';
@@ -116,7 +117,7 @@ describe('another machine on the network', () => {
 
   it.skipIf(!lanIp)('neither receives the token nor replaces a stored file', async () => {
     const file = `${API}/media/file/7.png`;
-    expect((await send('GET', file, { headers: { 'X-Store-MD5': 'aaa' } })).text).toBe('from-cms');
+    expect((await send('GET', file, { headers: { 'X-Store-MD5': createHash('md5').update('from-cms').digest('hex') } })).text).toBe('from-cms');
     otherSeen = [];
     await send('GET', file, {
       address: lanIp,

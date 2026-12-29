@@ -648,6 +648,31 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       && store.missingChunks(storeKey).length > 0);
   }
 
+  // Files that did not match the MD5 of the CMS: when to ask for them again.
+  // One immediate retry, then 10 minutes, doubled every time up to 6 hours.
+  const damaged = new Map(); // storeKey → { md5, count, retryAt }
+  function noteDamaged(storeKey, md5) {
+    const before = damaged.get(storeKey);
+    const count = before?.md5 === md5 ? before.count + 1 : 1;
+    const minutes = count === 1 ? 0 : Math.min(10 * 2 ** (count - 2), 360);
+    damaged.set(storeKey, { md5, count, retryAt: Date.now() + minutes * 60000 });
+    logFile.error(`Damaged: ${storeKey} does not match the MD5 of the CMS${minutes ? `, next try in ${minutes} min` : ''}`);
+  }
+
+  /**
+   * The CMS cannot deliver a file now: answer with the stored copy, whatever
+   * its version. Returns false if there is none.
+   */
+  function serveStale(req, res, storeKey, reason) {
+    const stale = !res.headersSent && store?.getMetadata(storeKey);
+    if (!stale) return false;
+    const ageMin = Math.round((Date.now() - (stale.createdAt || 0)) / 60000);
+    logFile.warn(`Serving stale cache for ${storeKey} (${ageMin}min old, ${reason})`);
+    res.setHeader('X-Stale-Cache', `${ageMin}min`);
+    serveFromStore(req, res, storeKey);
+    return true;
+  }
+
   // ─── Cache-through helper ─────────────────────────────────────────
   // Serve from store on hit. On miss, fetch from CMS and tee-stream to
   // disk + client simultaneously — zero buffering.
@@ -705,6 +730,13 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const cmsUrl = currentPwaConfig?.cmsUrl;
     if (!cmsUrl) return res.status(502).json({ error: 'CMS URL not configured' });
 
+    const wantedMd5 = req.headers['x-store-md5']?.trim().toLowerCase();
+    const failed = damaged.get(storeKey);
+    if (wantedMd5 && failed?.md5 === wantedMd5 && Date.now() < failed.retryAt) {
+      if (serveStale(req, res, storeKey, 'the new version arrived damaged')) return;
+      return res.status(503).json({ error: 'The file arrived damaged, waiting before the next try' });
+    }
+
     // Use direct CMS download URL if provided (XMDS signed URLs)
     const directUrl = req.headers['x-cms-download-url'];
     const fullUrl = directUrl || `${cmsUrl}${cmsPath}`;
@@ -731,16 +763,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
       if (!response.ok && response.status !== 206) {
         logFile.warn(`CMS ${response.status} for ${storeKey}`);
-        // Serve stale cached data if CMS is unavailable
-        if (store) {
-          const staleInfo = store.getMetadata(storeKey);
-          if (staleInfo) {
-            const ageMin = Math.round((Date.now() - (staleInfo?.createdAt || 0)) / 60000);
-            logFile.warn(`Serving stale cache for ${storeKey} (${ageMin}min old, CMS returned ${response.status})`);
-            res.setHeader('X-Stale-Cache', `${ageMin}min`);
-            return serveFromStore(req, res, storeKey);
-          }
-        }
+        if (serveStale(req, res, storeKey, `CMS returned ${response.status}`)) return;
         return res.status(response.status).end();
       }
 
@@ -788,7 +811,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (store && (isWhole || chunkIndex !== undefined)) {
         // Read chunk metadata from custom headers (set by DownloadTask)
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
-        const meta = { contentType, md5: req.headers['x-store-md5'] || null };
+        const meta = { contentType, md5: wantedMd5 || null };
 
         if (chunkIndex !== undefined) {
           meta.chunked = true;
@@ -818,8 +841,18 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           // The last piece is sent after the commit, so that a client which has
           // the whole file also finds it in the store.
           let lastPiece = null;
-          // A widget asks for its media without naming the MD5: work it out
-          const hash = chunkIndex === undefined && !meta.md5 ? createHash('md5') : null;
+          // Chunks are checked together, after the last one
+          const hash = chunkIndex === undefined ? createHash('md5') : null;
+          const refuseDamaged = () => {
+            noteDamaged(storeKey, wantedMd5);
+            abort();
+            failTransfer(res, 'The file arrived damaged');
+          };
+          const finish = () => {
+            if (wantedMd5 && !store.missingChunks(storeKey).length) damaged.delete(storeKey);
+            res.end(lastPiece ?? undefined);
+            logFile.info(`${response.status} (${bytesWritten} bytes)`);
+          };
 
           writeStream.on('error', (err) => {
             if (aborted) return;
@@ -854,15 +887,26 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
               if (aborted || writeError) return; // handled in 'error' above
               try {
                 if (chunkIndex === undefined) meta.size = bytesWritten;
-                if (hash) meta.md5 = hash.digest('hex');
+                if (hash) {
+                  const md5 = hash.digest('hex');
+                  if (wantedMd5 && md5 !== wantedMd5) return refuseDamaged();
+                  meta.md5 = md5;
+                }
                 commit(meta);
                 logStore.info(`Stored${chunkIndex !== undefined ? ` chunk ${chunkIndex}` : ''}: ${storeKey} (${bytesWritten} bytes)`);
               } catch (err) {
                 logStore.error('Commit error:', err.message);
                 return failTransfer(res, 'Cannot store the file');
               }
-              res.end(lastPiece ?? undefined);
-              logFile.info(`${response.status} (${bytesWritten} bytes)`);
+              if (hash || !wantedMd5 || store.missingChunks(storeKey).length > 0) return finish();
+              store.hashChunks(storeKey).then((md5) => {
+                if (md5 === wantedMd5) return finish();
+                store.delete(storeKey);
+                refuseDamaged();
+              }).catch((err) => {
+                logStore.error(`Cannot check ${storeKey}: ${err.message}`);
+                failTransfer(res, 'Cannot check the file');
+              });
             });
           });
 
@@ -890,16 +934,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       } else {
         logFile.warn(`CMS fetch failed: ${storeKey} — ${error.message}`);
       }
-      // Serve stale cached data if CMS is unreachable
-      if (store && !res.headersSent) {
-        const staleInfo = store.getMetadata(storeKey);
-        if (staleInfo) {
-          const ageMin = Math.round((Date.now() - (staleInfo?.createdAt || 0)) / 60000);
-          logFile.warn(`Serving stale cache for ${storeKey} (${ageMin}min old, CMS unreachable)`);
-          res.setHeader('X-Stale-Cache', `${ageMin}min`);
-          return serveFromStore(req, res, storeKey);
-        }
-      }
+      if (serveStale(req, res, storeKey, 'CMS unreachable')) return;
       if (!res.headersSent) {
         const status = isTimeout ? 504 : 502;
         const msg = isTimeout ? 'CMS did not respond within 30s' : error.message;
