@@ -42,6 +42,24 @@ function parseRange(rangeHeader, totalSize) {
   return { start, end };
 }
 
+/**
+ * Aborts a transfer when nothing arrives for a while. A slow one may take as
+ * long as it needs, and waiting for the client does not count.
+ */
+function createIdleAbort(firstMs, idleMs, clientIsBusy) {
+  const controller = new AbortController();
+  let timer;
+  const arm = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (clientIsBusy()) arm(ms);
+      else controller.abort(new DOMException('No data from the CMS', 'TimeoutError'));
+    }, ms);
+  };
+  arm(firstMs);
+  return { signal: controller.signal, touch: () => arm(idleMs), stop: () => clearTimeout(timer) };
+}
+
 /** Origin of an http(s) address, or null. */
 function httpOrigin(url) {
   try {
@@ -173,10 +191,11 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
  * @param {object} [options.pwaConfig] — config fields to pre-seed in PWA localStorage (all non-Electron keys)
  * @param {string} [options.configFilePath] — absolute path to config.json (for POST /config writeback)
  * @param {string} [options.dataDir] — absolute path to data directory (for ContentStore storage)
+ * @param {number} [options.downloadIdleMs=30000] — give up a download after this long without data
  * @param {function} [options.onLog] — log sink for cross-process forwarding; receives ({ level, name, args })
  * @returns {import('express').Express}
  */
-export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false } = {}) {
+export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false, downloadIdleMs = 30000 } = {}) {
   const app = express();
 
   // Server-side JWT token for v2 API requests.
@@ -612,13 +631,15 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       logFile.info(`Range: ${req.headers.range}`);
     }
 
-    // Scale timeout for large chunk downloads: 30s base + 1s per MB of chunk.
-    // Default 30s is fine for small files, but 100 MB chunks need ~130s at 8 Mbps.
+    // Time for the CMS to start answering: 30s, plus 1s per MB for large chunks.
+    // After that only a pause of downloadIdleMs ends the download.
     const chunkSize = parseInt(req.headers['x-store-chunk-size'], 10) || 0;
     const timeoutMs = 30000 + Math.ceil(chunkSize / (1024 * 1024)) * 1000;
 
+    const idle = createIdleAbort(timeoutMs, downloadIdleMs, () => res.writableNeedDrain);
     try {
-      const response = await fetch(fullUrl, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      const response = await fetch(fullUrl, { headers, signal: idle.signal });
+      idle.stop();
 
       if (!response.ok && response.status !== 206) {
         logFile.warn(`CMS ${response.status} for ${storeKey}`);
@@ -658,6 +679,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       }
 
       const fetchStream = Readable.fromWeb(response.body);
+      idle.touch();
+      fetchStream.on('data', idle.touch);
+      fetchStream.on('close', idle.stop);
 
       if (store) {
         // Read chunk metadata from custom headers (set by DownloadTask)
@@ -762,6 +786,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         logFile.info(`${response.status} streaming (no store)`);
       }
     } catch (error) {
+      idle.stop();
       const isTimeout = error.name === 'TimeoutError' || error.name === 'AbortError';
       if (isTimeout) {
         logFile.warn(`CMS timeout (${Math.round(timeoutMs / 1000)}s): ${storeKey}`);

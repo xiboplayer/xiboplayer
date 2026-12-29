@@ -106,6 +106,40 @@ describe('DownloadTask', () => {
   });
 });
 
+describe('DownloadTask on a slow link', () => {
+  const MINUTE = 60_000;
+  /** An answer that arrives in pieces, one every `minutes`. */
+  const slowAnswer = (minutes, pieces, signal) => new Response(new ReadableStream({
+    async start(controller) {
+      signal.addEventListener('abort', () => controller.error(new Error('aborted')));
+      for (let i = 0; i < pieces; i++) {
+        await new Promise((resolve) => { setTimeout(resolve, minutes * MINUTE); });
+        if (signal.aborted) return;
+        controller.enqueue(new TextEncoder().encode('x'));
+      }
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'video/mp4' } });
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('takes as long as it needs while data arrives', async () => {
+    global.fetch = vi.fn(async (_url, { signal }) => slowAnswer(6, 5, signal));
+    const done = new DownloadTask({ id: '1', type: 'media', path: 'http://test.com/file.mp4' }).start();
+    await vi.advanceTimersByTimeAsync(31 * MINUTE);
+    const blob = await done;
+    expect([blob.size, blob.type]).toEqual([5, 'video/mp4']);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails when nothing arrives any more', async () => {
+    global.fetch = vi.fn(async (_url, { signal }) => slowAnswer(11, 5, signal));
+    const failed = expect(new DownloadTask({ id: '1', type: 'media', path: 'http://test.com/file.mp4' }).start()).rejects.toThrow('Timeout');
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    await failed;
+  });
+});
+
 describe('DownloadTask with a CMS that cannot deliver the new version', () => {
   it('fails instead of taking the old version for the new one', async () => {
     const respond = (stale) => ({

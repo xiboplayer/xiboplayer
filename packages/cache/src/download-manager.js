@@ -36,7 +36,7 @@ const DEFAULT_CHUNK_SIZE = 50 * 1024 * 1024; // 50MB chunks
 const DEFAULT_MAX_CHUNKS_PER_FILE = 3; // Max parallel chunk downloads per file
 const CHUNK_THRESHOLD = 100 * 1024 * 1024; // Files > 100MB get chunked
 const URGENT_CONCURRENCY = 2; // Slots when urgent chunk is active (bandwidth focus)
-const FETCH_TIMEOUT_MS = 600_000; // 10 minutes — 100MB chunk at ~2 Mbps
+const FETCH_TIMEOUT_MS = 600_000; // 10 minutes without any data
 const HEAD_TIMEOUT_MS = 15_000; // 15 seconds for HEAD requests
 
 /**
@@ -108,6 +108,15 @@ export function isUrlExpired(url, graceSeconds = 30) {
   return (Date.now() / 1000) >= (expiry - graceSeconds);
 }
 
+
+/** Read a whole answer, reporting every piece that arrives. */
+function readBlob(response, onData) {
+  if (!response.body?.pipeThrough) return response.blob();
+  const counted = response.body.pipeThrough(new TransformStream({
+    transform(piece, controller) { onData(); controller.enqueue(piece); },
+  }));
+  return new Response(counted, { headers: response.headers }).blob();
+}
 
 /**
  * DownloadTask - Single HTTP fetch unit
@@ -182,7 +191,12 @@ export class DownloadTask {
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
+      let timer;
+      const restartTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
+      };
+      restartTimer();
       try {
         const url = this.getUrl();
         const fetchOpts = { signal: ac.signal };
@@ -197,7 +211,7 @@ export class DownloadTask {
           throw new Error('CMS unavailable, only an old version is stored');
         }
 
-        this.blob = await response.blob();
+        this.blob = await readBlob(response, restartTimer);
         this.state = 'complete';
         return this.blob;
 
