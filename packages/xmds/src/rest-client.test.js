@@ -96,6 +96,13 @@ describe('RestClient', () => {
     });
   });
 
+  describe('RequiredFiles', () => {
+    it('keeps the layout code', () => {
+      const { files } = client._parseRequiredFilesV2({ layouts: [{ id: 628, code: 'o2nlmap' }, { id: 629 }] });
+      expect(files.map(f => f.code)).toEqual(['o2nlmap', null]);
+    });
+  });
+
   // ─── JWT authentication ─────────────────────────────────────
 
   describe('JWT authentication', () => {

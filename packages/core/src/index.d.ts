@@ -57,6 +57,7 @@ export class PlayerCore {
   setPendingLayout(layoutId: number, requiredMediaIds: string[]): void;
   isLayoutOverridden(): boolean;
   changeLayout(layoutId: number | string, options?: { duration?: number; changeMode?: string }): Promise<void>;
+  changeLayoutByCode(layoutCode: string): Promise<void>;
   overlayLayout(layoutId: number | string, options?: { duration?: number }): Promise<void>;
   revertToSchedule(): Promise<void>;
   requestLayoutChange(layoutId: number): Promise<void>;

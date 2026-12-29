@@ -1371,6 +1371,25 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Change to the layout with this code identifier (navLayout actions).
+   * Layout ids change on every publish; codes do not. A number that is not
+   * the code of any required layout is taken as a layout id.
+   * @param {string} layoutCode
+   */
+  async changeLayoutByCode(layoutCode) {
+    const code = String(layoutCode);
+    const files = this._lastRequiredFiles.length > 0
+      ? this._lastRequiredFiles
+      : this._offlineCache.requiredFiles?.files || [];
+    const layout = files.find(f => f.type === 'layout' && f.code === code);
+    if (!layout && !/^\d+$/.test(code)) {
+      log.warn('No layout with code:', code);
+      return;
+    }
+    return this.changeLayout(layout ? layout.id : code);
+  }
+
+  /**
    * Push an overlay layout on top of current content (called by XMR wrapper)
    * @param {number|string} layoutId - Layout to overlay
    */
@@ -1592,7 +1611,7 @@ export class PlayerCore extends EventEmitter {
       case 'navLayout':
       case 'navigateToLayout':
         if (action.layoutCode) {
-          this.changeLayout(action.layoutCode);
+          this.changeLayoutByCode(action.layoutCode);
         }
         break;
       case 'navWidget':

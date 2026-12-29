@@ -374,7 +374,7 @@ export class RestClient {
         path: l.url || null,
         saveAs: null,
         fileType: null,
-        code: null,
+        code: l.code || null,
         layoutid: null,
         regionid: null,
         mediaid: null,

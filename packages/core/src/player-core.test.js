@@ -821,6 +821,45 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(42);
     });
 
+    it('should find the layout by its code', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      mockXmds.requiredFiles.mockResolvedValue({ files: [
+        { id: '628', type: 'layout', code: 'o2nlmap' },
+        { id: '629', type: 'layout', code: '42' },
+        { id: '9', type: 'media', code: 'o2nlmap' },
+      ], purge: [] });
+      await core.collect();
+
+      await core.changeLayoutByCode('o2nlmap');
+      expect(spy).toHaveBeenLastCalledWith(628);
+
+      // A code made of digits is still a code
+      await core.changeLayoutByCode('42');
+      expect(spy).toHaveBeenLastCalledWith(629);
+    });
+
+    it('should find the layout by its code while offline after a restart', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      core._offlineCache.requiredFiles = { files: [{ id: '628', type: 'layout', code: 'o2nlmap' }] };
+
+      await core.changeLayoutByCode('o2nlmap');
+      expect(spy).toHaveBeenCalledWith(628);
+    });
+
+    it('should keep the current layout when the code is unknown', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      core.currentLayoutId = 100;
+
+      await core.changeLayoutByCode('3rd-floor');
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(core.currentLayoutId).toBe(100);
+      expect(core.isLayoutOverridden()).toBe(false);
+    });
+
     it('should handle navigateToLayout action type', () => {
       const spy = createSpy();
       core.on('layout-prepare-request', spy);

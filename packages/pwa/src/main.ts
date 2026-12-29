@@ -1916,7 +1916,7 @@ class PwaPlayer {
           if (triggerCode) {
             this.core.handleTrigger(triggerCode);
           } else if (layoutCode) {
-            this.core.changeLayout(layoutCode);
+            this.core.changeLayoutByCode(layoutCode);
           }
           break;
 
