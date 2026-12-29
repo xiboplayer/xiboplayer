@@ -15,6 +15,13 @@ import { createLogger, config } from '@xiboplayer/utils';
 
 const log = createLogger('SetupOverlay');
 
+/** Whether a collection failed because the CMS does not know, or accept, this display */
+export function isDisplayRejected(error: any): boolean {
+  const msg = error?.message || String(error);
+  return msg.includes('This Display is not authorised') // SOAP
+    || (msg.includes('403') && (msg.includes('Display not found') || msg.includes('not authorized')));
+}
+
 export class SetupOverlay {
   private backdrop: HTMLElement | null = null;
   private gateCard: HTMLElement | null = null;

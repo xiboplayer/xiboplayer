@@ -821,6 +821,45 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(42);
     });
 
+    it('should find the layout by its code', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      mockXmds.requiredFiles.mockResolvedValue({ files: [
+        { id: '628', type: 'layout', code: 'o2nlmap' },
+        { id: '629', type: 'layout', code: '42' },
+        { id: '9', type: 'media', code: 'o2nlmap' },
+      ], purge: [] });
+      await core.collect();
+
+      await core.changeLayoutByCode('o2nlmap');
+      expect(spy).toHaveBeenLastCalledWith(628);
+
+      // A code made of digits is still a code
+      await core.changeLayoutByCode('42');
+      expect(spy).toHaveBeenLastCalledWith(629);
+    });
+
+    it('should find the layout by its code while offline after a restart', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      core._offlineCache.requiredFiles = { files: [{ id: '628', type: 'layout', code: 'o2nlmap' }] };
+
+      await core.changeLayoutByCode('o2nlmap');
+      expect(spy).toHaveBeenCalledWith(628);
+    });
+
+    it('should keep the current layout when the code is unknown', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      core.currentLayoutId = 100;
+
+      await core.changeLayoutByCode('3rd-floor');
+
+      expect(spy).not.toHaveBeenCalled();
+      expect(core.currentLayoutId).toBe(100);
+      expect(core.isLayoutOverridden()).toBe(false);
+    });
+
     it('should handle navigateToLayout action type', () => {
       const spy = createSpy();
       core.on('layout-prepare-request', spy);
@@ -842,7 +881,7 @@ describe('PlayerCore', () => {
       const commandSpy = createSpy();
       core.on('layout-prepare-request', layoutSpy);
       core.on('navigate-to-widget', widgetSpy);
-      core.on('execute-command', commandSpy);
+      core.on('execute-native-command', commandSpy);
 
       mockSchedule.findActionByTrigger = vi.fn(() => null);
 
@@ -866,9 +905,10 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(action);
     });
 
-    it('should emit execute-command for command action', () => {
+    it('should run the command of a command action', () => {
       const spy = createSpy();
-      core.on('execute-command', spy);
+      core.on('execute-native-command', spy);
+      core.displayCommands = { restart: { commandString: 'systemctl restart player' } };
 
       mockSchedule.findActionByTrigger = vi.fn(() => ({
         actionType: 'command',
@@ -878,7 +918,7 @@ describe('PlayerCore', () => {
 
       core.handleTrigger('trigger1');
 
-      expect(spy).toHaveBeenCalledWith('restart');
+      expect(spy).toHaveBeenCalledWith({ code: 'restart', commandString: 'systemctl restart player' });
     });
   });
 
@@ -1005,6 +1045,48 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(7);
     });
 
+    it('should let the schedule go on underneath', async () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      await core.overlayLayout('555');
+
+      core.advanceToNextLayout();
+
+      expect(spy).toHaveBeenCalledWith(100);
+    });
+
+    it('should end without touching the layout underneath', async () => {
+      const prepare = createSpy();
+      const revert = createSpy();
+      core.on('layout-prepare-request', prepare);
+      core.on('revert-to-schedule', revert);
+      core.setCurrentLayout(100);
+      await core.overlayLayout('555');
+
+      await core.revertToSchedule();
+
+      expect(revert).toHaveBeenCalledTimes(1);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(core.getCurrentLayoutId()).toBe(100);
+      expect(core.isLayoutOverridden()).toBe(false);
+    });
+
+    it('should end after one play, unless it has a duration', async () => {
+      const revert = createSpy();
+      core.on('revert-to-schedule', revert);
+
+      await core.overlayLayout('555', { duration: 3600 });
+      core.overlayPlayed(555);
+      expect(revert).not.toHaveBeenCalled();
+
+      await core.overlayLayout('555');
+      core.overlayPlayed(444); // another overlay
+      expect(revert).not.toHaveBeenCalled();
+      core.overlayPlayed(555);
+      expect(revert).toHaveBeenCalledTimes(1);
+      vi.clearAllTimers();
+    });
+
     it('should overwrite previous layout override', async () => {
       await core.overlayLayout('100');
       expect(core._layoutOverride).toEqual({ layoutId: 100, type: 'overlay', duration: 0 });
@@ -1064,7 +1146,7 @@ describe('PlayerCore', () => {
     });
 
     it('should re-evaluate schedule after clearing override', async () => {
-      core._layoutOverride = { layoutId: 999, type: 'overlay' };
+      core._layoutOverride = { layoutId: 999, type: 'change' };
       core.setCurrentLayout(999);
 
       const revertSpy = createSpy();
@@ -1150,6 +1232,27 @@ describe('PlayerCore', () => {
       });
     });
 
+    it('should use the commands of this display by default', async () => {
+      const spy = createSpy();
+      core.on('execute-native-command', spy);
+      core._processRegistration({ commands: [{ commandCode: 'REBOOT', commandString: 'reboot' }] });
+
+      await core.executeCommand('REBOOT');
+
+      expect(spy).toHaveBeenCalledWith({ code: 'REBOOT', commandString: 'reboot' });
+    });
+
+    it('should forget commands removed from the CMS', async () => {
+      const spy = createSpy();
+      core.on('execute-native-command', spy);
+      core._processRegistration({ commands: [{ commandCode: 'REBOOT', commandString: 'reboot' }] });
+      core._processRegistration({ commands: [] });
+
+      await core.executeCommand('REBOOT');
+
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('should emit command-result with unknown command when commands is null', async () => {
       const spy = createSpy();
       core.on('command-result', spy);
@@ -1186,6 +1289,54 @@ describe('PlayerCore', () => {
         code: 'restart',
         success: true,
         status: 200
+      });
+    });
+
+    describe('HTTP command built in the CMS', () => {
+      // http|<url>|<content type>|<JSON with method, headers (as JSON text) and body>
+      const build = (url, contentType, options) => ({
+        X: { commandString: `http|${url}|${contentType}|${JSON.stringify(options)}`, validationString: '' },
+      });
+      const run = async (commands, status = 200) => {
+        const spy = createSpy();
+        core.on('command-result', spy);
+        global.fetch = vi.fn(async () => ({ ok: status < 400, status }));
+        await core.executeCommand('X', commands);
+        const [url, options] = global.fetch.mock.calls[0] || [];
+        return { url, options, result: spy.mock.calls[0][0] };
+      };
+
+      it('should use its method, headers and body', async () => {
+        const { url, options, result } = await run(build('http://relay.local/on?a=1', 'application/json',
+          { method: 'PUT', headers: '{"X-Key":"k"}', body: '{"text":"a|b"}' }));
+
+        expect(url).toBe('http://relay.local/on?a=1');
+        expect(options).toMatchObject({
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-Key': 'k' },
+          body: '{"text":"a|b"}',
+        });
+        expect(result).toEqual({ code: 'X', success: true, status: 200 });
+      });
+
+      it('should not send a body with GET', async () => {
+        const { options } = await run(build('http://relay.local/on', 'text/plain', { method: 'get', headers: '{}', body: '' }));
+        expect(options.method).toBe('GET');
+        expect(options.body).toBeUndefined();
+      });
+
+      it('should compare the status with the validation string', async () => {
+        const commands = build('http://relay.local/on', 'text/plain', { method: 'POST', headers: '{}', body: 'on' });
+        commands.X.validationString = '^20[1-4]$';
+        expect((await run(commands, 204)).result).toMatchObject({ success: true });
+        core.removeAllListeners('command-result');
+        expect((await run(commands, 200)).result).toMatchObject({ success: false, status: 200 });
+      });
+
+      it('should report options it cannot read, and send nothing', async () => {
+        const { url, result } = await run({ X: { commandString: 'http|http://relay.local/on|text/plain|{broken' } });
+        expect(url).toBeUndefined();
+        expect(result).toMatchObject({ code: 'X', success: false });
       });
     });
 
@@ -1291,7 +1442,8 @@ describe('PlayerCore', () => {
 
     it('should handle command action type via webhook trigger', () => {
       const spy = createSpy();
-      core.on('execute-command', spy);
+      core.on('execute-native-command', spy);
+      core.displayCommands = { restart: { commandString: 'systemctl restart player' } };
 
       mockSchedule.findActionByTrigger = vi.fn(() => ({
         actionType: 'command',
@@ -1301,7 +1453,7 @@ describe('PlayerCore', () => {
 
       core.triggerWebhook('webhook-cmd');
 
-      expect(spy).toHaveBeenCalledWith('restart');
+      expect(spy).toHaveBeenCalledWith({ code: 'restart', commandString: 'systemctl restart player' });
     });
   });
 
@@ -1956,12 +2108,17 @@ describe('PlayerCore', () => {
   });
 
   describe('Scheduled Commands', () => {
+    beforeEach(() => {
+      // Ignore commands saved by earlier tests (restarts: scheduled-commands.test.js)
+      core._executedCommandsLoaded = true;
+    });
+
     it('should initialize _executedCommands as empty Set', () => {
       expect(core._executedCommands).toBeInstanceOf(Set);
       expect(core._executedCommands.size).toBe(0);
     });
 
-    it('should detect and emit scheduled commands whose time has arrived', () => {
+    it('should detect and emit scheduled commands whose time has arrived', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1970,13 +2127,13 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: pastDate }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith({ code: 'reboot', date: pastDate });
     });
 
-    it('should not execute commands whose time has not arrived', () => {
+    it('should not execute commands whose time has not arrived', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1985,12 +2142,12 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: futureDate }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).not.toHaveBeenCalled();
     });
 
-    it('should not re-execute already executed commands', () => {
+    it('should not re-execute already executed commands', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1999,14 +2156,14 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: pastDate }
       ]);
 
-      core._processScheduledCommands();
-      core._processScheduledCommands(); // Call again
+      await core._processScheduledCommands();
+      await core._processScheduledCommands(); // Call again
 
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
-    it('should handle collectNow command directly without emitting scheduled-command', () => {
-      vi.useFakeTimers();
+    it('should handle collectNow command directly without emitting scheduled-command', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // IndexedDB needs setImmediate
 
       const spy = createSpy();
       core.on('scheduled-command', spy);
@@ -2016,7 +2173,7 @@ describe('PlayerCore', () => {
         { code: 'collectNow', date: pastDate }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       // collectNow is handled internally, not emitted as scheduled-command
       expect(spy).not.toHaveBeenCalled();
@@ -2025,19 +2182,17 @@ describe('PlayerCore', () => {
       vi.useRealTimers();
     });
 
-    it('should clear _executedCommands when schedule changes during collection', async () => {
-      // Pre-populate executed commands
+    it('should keep _executedCommands when schedule changes during collection', async () => {
       core._executedCommands.add('reboot|2026-01-01');
       core._executedCommands.add('restart|2026-01-02');
-      expect(core._executedCommands.size).toBe(2);
 
       await core.collect();
 
-      // Schedule was fetched (new CRC), so _executedCommands should be cleared
-      expect(core._executedCommands.size).toBe(0);
+      // A new schedule can still list a command that already ran
+      expect(core._executedCommands.size).toBe(2);
     });
 
-    it('should skip commands with missing code or date', () => {
+    it('should skip commands with missing code or date', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -2049,13 +2204,13 @@ describe('PlayerCore', () => {
         { code: 'restart', date: pastDate }  // Valid — should execute
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith({ code: 'restart', date: pastDate });
     });
 
-    it('should skip commands with invalid date format', () => {
+    it('should skip commands with invalid date format', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -2063,12 +2218,12 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: 'not-a-date' }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).not.toHaveBeenCalled();
     });
 
-    it('should handle multiple commands in one pass', () => {
+    it('should handle multiple commands in one pass', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -2081,27 +2236,27 @@ describe('PlayerCore', () => {
         { code: 'shutdown', date: futureDate }  // Future — should not execute
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).toHaveBeenCalledTimes(2);
       expect(spy).toHaveBeenCalledWith({ code: 'reboot', date: pastDate1 });
       expect(spy).toHaveBeenCalledWith({ code: 'restart', date: pastDate2 });
     });
 
-    it('should do nothing when schedule has no getCommands method', () => {
+    it('should do nothing when schedule has no getCommands method', async () => {
       delete mockSchedule.getCommands;
 
       // Should not throw
-      expect(() => core._processScheduledCommands()).not.toThrow();
+      await expect(core._processScheduledCommands()).resolves.toBeUndefined();
     });
 
-    it('should do nothing when no commands are scheduled', () => {
+    it('should do nothing when no commands are scheduled', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
       mockSchedule.getCommands = vi.fn(() => []);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).not.toHaveBeenCalled();
     });
@@ -2119,6 +2274,114 @@ describe('PlayerCore', () => {
 
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith({ code: 'reboot', date: pastDate });
+    });
+  });
+
+  describe('setClient', () => {
+    it('should use the new client for everything, starting from scratch', async () => {
+      const register = { settings: {}, checkRf: 'same', checkSchedule: 'same' };
+      mockXmds.registerDisplay.mockResolvedValue(register);
+      await core.collect();
+
+      const rest = {
+        registerDisplay: vi.fn(async () => register),
+        requiredFiles: vi.fn(async () => ({ files: [], purge: [] })),
+        schedule: vi.fn(async () => ({ default: '0', layouts: [], campaigns: [] })),
+        mediaInventory: vi.fn(async () => {}),
+      };
+      core.setClient(rest);
+      await core.collect();
+
+      expect(mockXmds.registerDisplay).toHaveBeenCalledTimes(1);
+      expect(rest.registerDisplay).toHaveBeenCalledTimes(1);
+      expect(rest.requiredFiles).toHaveBeenCalledTimes(1);
+      expect(rest.schedule).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('XMR disabled in the CMS', () => {
+    it('should not connect to the address DISABLED', async () => {
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'DISABLED' } });
+      expect(mockXmrWrapper).not.toHaveBeenCalled();
+    });
+
+    it('should not treat the address of old players as a WebSocket address', async () => {
+      await core.initializeXmr({ settings: { xmrNetworkAddress: 'DISABLED' } });
+      expect(mockXmrWrapper).not.toHaveBeenCalled();
+
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'wss://cms/xmr', xmrNetworkAddress: 'DISABLED' } });
+      expect(core.xmr.start).toHaveBeenCalledWith('wss://cms/xmr', 'test-server-key');
+    });
+
+    it('should close the connection when XMR is disabled later', async () => {
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'wss://cms/xmr' } });
+      const xmr = core.xmr;
+      await core.initializeXmr({ settings: { xmrWebSocketAddress: 'DISABLED' } });
+      expect(xmr.stop).toHaveBeenCalled();
+      expect(core.xmr).toBeNull();
+    });
+  });
+
+  describe('Schedule criteria', () => {
+    it('should apply pushed values now, and again when they expire', async () => {
+      vi.useFakeTimers();
+      mockSchedule.setCriteriaValues = vi.fn();
+      const updates = [
+        { metric: 'emergency_alert_status', value: 'actual_alerts', ttl: 240 },
+        { metric: 'emergency_alert_category', value: 'Fire', ttl: 60 },
+      ];
+      const check = vi.spyOn(core, 'checkSchedule');
+
+      core.updateCriteria(updates);
+      expect(mockSchedule.setCriteriaValues).toHaveBeenCalledWith(updates);
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(61_000);
+      expect(check).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(181_000);
+      expect(check).toHaveBeenCalledTimes(3);
+      vi.useRealTimers();
+    });
+
+    it('should not run a scheduled command whose criteria are not met', async () => {
+      core._executedCommandsLoaded = true;
+      const spy = createSpy();
+      core.on('scheduled-command', spy);
+      const command = { code: 'reboot-if-snow', date: new Date(Date.now() - 1000).toISOString(), criteria: [{}] };
+      mockSchedule.getCommands = vi.fn(() => [command]);
+      mockSchedule.matchesCriteria = vi.fn(() => false);
+
+      await core._processScheduledCommands();
+      expect(spy).not.toHaveBeenCalled();
+
+      mockSchedule.matchesCriteria.mockReturnValue(true);
+      await core._processScheduledCommands();
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Weather', () => {
+    beforeEach(() => {
+      mockXmds.getWeather = vi.fn(() => Promise.resolve('{"temperature":20}'));
+      mockSchedule.setWeatherData = vi.fn();
+    });
+
+    it('should not call GetWeather over XMDS v5, which does not have it', async () => {
+      mockXmds.schemaVersion = 5;
+      await core.collect();
+      expect(mockXmds.getWeather).not.toHaveBeenCalled();
+    });
+
+    it('should keep the last weather when the CMS answers with an error', async () => {
+      mockXmds.getWeather = vi.fn(async () => ({ error: 0, message: 'Display coordinates is not configured' }));
+      await core.collect();
+      expect(mockSchedule.setWeatherData).not.toHaveBeenCalled();
+    });
+
+    it('should call GetWeather from version 7 on', async () => {
+      mockXmds.schemaVersion = 7;
+      await core.collect();
+      expect(mockSchedule.setWeatherData).toHaveBeenCalledWith({ temperature: 20 });
     });
   });
 

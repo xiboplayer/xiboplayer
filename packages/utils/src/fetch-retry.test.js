@@ -37,6 +37,15 @@ describe('fetchWithRetry', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1); // No retry for 4xx
   });
 
+  it('should not retry a 5xx that the caller calls final', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 500, statusText: 'Error' });
+
+    const response = await fetchWithRetry('https://example.com', {}, { isFinal: async (r) => r.status === 500 });
+
+    expect(response.status).toBe(500);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('should retry on 5xx and return last response when exhausted', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: 'Service Unavailable' });
 

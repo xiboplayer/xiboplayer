@@ -132,8 +132,8 @@ with generic action dispatch and zero third-party dependencies (no luxon, no nan
 | TTL check | luxon `DateTime.fromISO().plus()` (68KB) | native `Date.parse()` (0KB) |
 | Event emitter | nanoevents (external) | built-in `Map<Set>` (0KB) |
 | Bundle size impact | ~70KB (luxon + nanoevents + framework) | ~2KB |
-| Reconnect interval | 60s `setInterval` | 60s `setInterval` (same) |
-| `isActive()` check | 15min silence threshold | 15min silence threshold (same) |
+| Reconnect | 60s `setInterval` | Random wait up to 30s, doubled after each failure (at most 5min) |
+| `isActive()` check | 15min silence threshold | 90s (the relay sends a heartbeat every 30s) |
 | Init handshake | `{type:'init', key, channel}` | `{type:'init', key, channel}` (same) |
 | Heartbeat handling | `"H"` → update lastMessageAt | `"H"` → update lastMessageAt (same) |
 

@@ -79,11 +79,39 @@ const OFFLINE_DB_BASE = 'xibo-offline-cache';
 const OFFLINE_DB_VERSION = 1;
 const OFFLINE_STORE = 'cache';
 
+// Scheduled commands later than this are skipped: after a long outage or a
+// restart, a reboot planned for earlier must not run now.
+const MAX_COMMAND_DELAY_MS = 5 * 60 * 1000;
+// How long to remember executed commands (the CMS lists past ones for about an hour)
+const EXECUTED_COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+// Longest wait for the next command, so a corrected clock is noticed
+const MAX_COMMAND_WAIT_MS = 60 * 60 * 1000;
 
 /** Open the offline cache IndexedDB (creates store on first use) */
 function openOfflineDb(cmsId) {
   const dbName = cmsId ? `${OFFLINE_DB_BASE}-${cmsId}` : OFFLINE_DB_BASE;
   return openIDB(dbName, OFFLINE_DB_VERSION, OFFLINE_STORE);
+}
+
+/**
+ * Read an HTTP command as the CMS builds it:
+ *   http|<url>|<content type>|{"method":"PUT","headers":"{\"X-Key\":\"k\"}","body":"..."}
+ * The options are optional, their headers are JSON text, and the body can contain "|".
+ * @param {string} commandString
+ * @returns {{ url: string, options: RequestInit }}
+ */
+function parseHttpCommand(commandString) {
+  const [, url, contentType, ...rest] = commandString.split('|');
+  const { method = 'POST', headers, body } = JSON.parse(rest.join('|') || '{}');
+  const extraHeaders = typeof headers === 'string' ? JSON.parse(headers || '{}') : headers;
+  const options = {
+    method: method.toUpperCase(),
+    headers: { 'Content-Type': contentType || 'application/json', ...extraHeaders },
+  };
+  if (body && !['GET', 'HEAD'].includes(options.method)) {
+    options.body = typeof body === 'string' ? body : JSON.stringify(body);
+  }
+  return { url, options };
 }
 
 export class PlayerCore extends EventEmitter {
@@ -136,8 +164,12 @@ export class PlayerCore extends EventEmitter {
     this._layoutOverride = null; // { layoutId, type: 'change'|'overlay' }
     this._lastRequiredFiles = []; // Track files for MediaInventory
 
-    // Scheduled commands tracking (avoid re-executing same command)
+    // Scheduled commands tracking (avoid re-executing same command).
+    // Saved to IndexedDB before each command runs, so it survives a restart.
     this._executedCommands = new Set();
+    this._executedCommandsLoaded = false;
+    this._commandTimer = null;
+    this._criteriaTimers = new Set();
 
     // Display commands from RegisterDisplay (used by XMR commandAction)
     this.displayCommands = null;
@@ -238,24 +270,59 @@ export class PlayerCore extends EventEmitter {
     }
   }
 
-  /** Save a key to both in-memory cache and IndexedDB (fire-and-forget) */
-  async _offlineSave(key, data) {
+  /**
+   * Save a key to both in-memory cache and IndexedDB (fire-and-forget)
+   * @param {string} key
+   * @param {*} data
+   * @param {IDBTransactionOptions} [options] - e.g. { durability: 'strict' } to flush to disk
+   * @returns {Promise<boolean>} true once the data is stored
+   */
+  async _offlineSave(key, data, options) {
     this._offlineCache[key] = data;
     try {
       // Reuse persistent handle from _initOfflineCache (avoids 6 open/close per cycle)
       if (!this._offlineDb) {
         this._offlineDb = await openOfflineDb(this._cmsId);
       }
-      const tx = this._offlineDb.transaction(OFFLINE_STORE, 'readwrite');
+      const tx = this._offlineDb.transaction(OFFLINE_STORE, 'readwrite', options);
       tx.objectStore(OFFLINE_STORE).put(data, key);
       await new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error); // e.g. quota exceeded on commit
       });
+      return true;
     } catch (e) {
       // Handle closed/invalid DB — reopen on next attempt
       this._offlineDb = null;
       log.warn('Failed to save offline cache:', key, e);
+      return false;
+    }
+  }
+
+  /**
+   * Load the commands executed before this start (once).
+   * @returns {Promise<boolean>} false if the list could not be read
+   */
+  async _loadExecutedCommands() {
+    if (this._executedCommandsLoaded) return true;
+    try {
+      if (!this._offlineDb) {
+        this._offlineDb = await openOfflineDb(this._cmsId);
+      }
+      const tx = this._offlineDb.transaction(OFFLINE_STORE, 'readonly');
+      const req = tx.objectStore(OFFLINE_STORE).get('executedCommands');
+      const saved = await new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      for (const key of saved || []) this._executedCommands.add(key);
+      this._executedCommandsLoaded = true;
+      return true;
+    } catch (e) {
+      this._offlineDb = null;
+      log.warn('Failed to load executed commands:', e);
+      return false;
     }
   }
 
@@ -396,6 +463,16 @@ export class PlayerCore extends EventEmitter {
     }
 
     this.logUpcomingTimeline();
+  }
+
+  /**
+   * Use another CMS client from now on, e.g. after changing from SOAP to REST.
+   * Each transport describes files its own way, so the next collection gets everything.
+   */
+  setClient(xmds) {
+    this.xmds = xmds;
+    this._lastCheckRf = null;
+    this._lastCheckSchedule = null;
   }
 
   /**
@@ -558,7 +635,7 @@ export class PlayerCore extends EventEmitter {
       this._evaluateAndSwitchLayout(layoutFiles, '');
 
       // Process scheduled commands (auto-execute commands whose time has arrived)
-      this._processScheduledCommands();
+      await this._processScheduledCommands();
 
       // Submit stats if enabled and collector is available
       if (regResult.settings?.statsEnabled === 'On' || regResult.settings?.statsEnabled === '1') {
@@ -668,8 +745,8 @@ export class PlayerCore extends EventEmitter {
     // Extract config from display tags (key|value convention)
     this._applyTagConfig(regResult.tags);
 
-    // Store display commands for XMR commandAction resolution
-    if (regResult.commands && regResult.commands.length > 0) {
+    // Store display commands, looked up by code when a command is requested
+    if (regResult.commands) {
       this.displayCommands = {};
       for (const cmd of regResult.commands) {
         this.displayCommands[cmd.commandCode] = cmd;
@@ -682,12 +759,11 @@ export class PlayerCore extends EventEmitter {
 
   /**
    * Apply a new schedule from CMS — emit event, update schedule manager,
-   * reset executed commands, refresh data connectors, and cache offline.
+   * refresh data connectors, and cache offline.
    */
   _applyNewSchedule(schedule) {
     this.emit(E.SCHEDULE_RECEIVED, schedule);
     this.schedule.setSchedule(schedule);
-    this._executedCommands.clear();
     this.updateDataConnectors();
     this._offlineSave('schedule', schedule);
   }
@@ -703,6 +779,16 @@ export class PlayerCore extends EventEmitter {
         reason: 'missing',
         message: 'XMR address not configured in CMS. Go to CMS Admin → Settings → Configuration → XMR and set the WebSocket address.',
       });
+      return;
+    }
+
+    // The CMS turns XMR off with this value instead of an address
+    if (xmrUrl === 'DISABLED') {
+      log.info('XMR is disabled in the CMS');
+      if (this.xmr) {
+        await this.xmr.stop();
+        this.xmr = null;
+      }
       return;
     }
 
@@ -944,8 +1030,9 @@ export class PlayerCore extends EventEmitter {
    * Pops the next entry from the queue and emits layout-prepare-request.
    */
   advanceToNextLayout() {
-    // Don't cycle if we're in a layout override (XMR changeLayout/overlayLayout)
-    if (this._layoutOverride) {
+    // Don't cycle while another layout replaces the schedule (XMR changeLayout).
+    // An overlay is shown on top: the schedule goes on underneath.
+    if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
       log.info('Layout override active, not advancing schedule');
       return;
     }
@@ -1033,7 +1120,7 @@ export class PlayerCore extends EventEmitter {
    * Skips sync-manager logic — manual navigation is local only.
    */
   advanceToPreviousLayout() {
-    if (this._layoutOverride) {
+    if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
       log.info('Layout override active, not going back');
       return;
     }
@@ -1329,6 +1416,25 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Use metric values pushed by the CMS (called by XMR wrapper), such as an
+   * emergency alert, and evaluate the schedule again now and when they expire.
+   * @param {Array<{metric: string, value: string, ttl: number}>} updates - ttl in seconds
+   */
+  updateCriteria(updates) {
+    if (!this.schedule?.setCriteriaValues) return;
+    this.schedule.setCriteriaValues(updates);
+    this.checkSchedule();
+    for (const ttl of new Set(updates.map(u => Number(u.ttl) || 0))) {
+      if (ttl <= 0) continue;
+      const timer = setTimeout(() => {
+        this._criteriaTimers.delete(timer);
+        this.checkSchedule();
+      }, Math.min(ttl * 1000 + 500, 2 ** 31 - 1));
+      this._criteriaTimers.add(timer);
+    }
+  }
+
+  /**
    * Capture screenshot (called by XMR wrapper)
    * Emits event for platform layer to handle
    */
@@ -1353,6 +1459,25 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Change to the layout with this code identifier (navLayout actions).
+   * Layout ids change on every publish; codes do not. A number that is not
+   * the code of any required layout is taken as a layout id.
+   * @param {string} layoutCode
+   */
+  async changeLayoutByCode(layoutCode) {
+    const code = String(layoutCode);
+    const files = this._lastRequiredFiles.length > 0
+      ? this._lastRequiredFiles
+      : this._offlineCache.requiredFiles?.files || [];
+    const layout = files.find(f => f.type === 'layout' && f.code === code);
+    if (!layout && !/^\d+$/.test(code)) {
+      log.warn('No layout with code:', code);
+      return;
+    }
+    return this.changeLayout(layout ? layout.id : code);
+  }
+
+  /**
    * Push an overlay layout on top of current content (called by XMR wrapper)
    * @param {number|string} layoutId - Layout to overlay
    */
@@ -1366,11 +1491,28 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * An overlay played for the duration of its layout (called by the platform layer).
+   * A pushed overlay without a duration of its own ends now.
+   */
+  overlayPlayed(layoutId) {
+    const override = this._layoutOverride;
+    if (override?.type === 'overlay' && override.layoutId === layoutId && !override.duration) {
+      this.revertToSchedule();
+    }
+  }
+
+  /**
    * Revert to scheduled content after changeLayout/overlayLayout override
    */
   async revertToSchedule() {
     log.info('Reverting to scheduled content');
+    const wasOverlay = this._layoutOverride?.type === 'overlay';
     this._layoutOverride = null;
+    if (wasOverlay) {
+      // The layout underneath never stopped
+      this.emit(E.REVERT_TO_SCHEDULE);
+      return;
+    }
     this.currentLayoutId = null;
     this.emit(E.REVERT_TO_SCHEDULE);
 
@@ -1400,9 +1542,9 @@ export class PlayerCore extends EventEmitter {
   /**
    * Execute a command (HTTP only in browser context)
    * @param {string} commandCode - The command code from CMS
-   * @param {Object} commands - Commands map from display settings
+   * @param {Object} [commands] - Commands map, by default this display's commands from the CMS
    */
-  async executeCommand(commandCode, commands) {
+  async executeCommand(commandCode, commands = this.displayCommands) {
     log.info('Execute command requested:', commandCode);
 
     if (!commands || !commands[commandCode]) {
@@ -1417,17 +1559,13 @@ export class PlayerCore extends EventEmitter {
 
     // Only HTTP commands are possible in a browser
     if (commandString.startsWith('http|')) {
-      const parts = commandString.split('|');
-      const url = parts[1];
-      const contentType = parts[2] || 'application/json';
-
       try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': contentType },
-          signal: AbortSignal.timeout(10000),
-        });
-        const success = response.ok;
+        const { url, options } = parseHttpCommand(commandString);
+        const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) });
+        // The validation string is a regular expression for the output: here, the status
+        const success = command.validationString
+          ? new RegExp(command.validationString).test(String(response.status))
+          : response.ok;
         this._lastCommandSuccess = success;
         log.info(`HTTP command ${commandCode} result: ${response.status}`);
         this.emit(E.COMMAND_RESULT, { code: commandCode, success, status: response.status });
@@ -1574,7 +1712,7 @@ export class PlayerCore extends EventEmitter {
       case 'navLayout':
       case 'navigateToLayout':
         if (action.layoutCode) {
-          this.changeLayout(action.layoutCode);
+          this.changeLayoutByCode(action.layoutCode);
         }
         break;
       case 'navWidget':
@@ -1582,7 +1720,7 @@ export class PlayerCore extends EventEmitter {
         this.emit(E.NAVIGATE_TO_WIDGET, action);
         break;
       case 'command':
-        this.emit('execute-command', action.commandCode);
+        this.executeCommand(action.commandCode);
         break;
       default:
         log.warn('Unknown action type:', action.actionType);
@@ -1610,16 +1748,27 @@ export class PlayerCore extends EventEmitter {
 
   /**
    * Process scheduled commands from the CMS schedule.
-   * Checks for command events whose scheduled date has arrived and executes them.
-   * Each command is only executed once (tracked by code+date key in _executedCommands).
+   * Runs each command whose time has arrived, once (tracked by code+date key in
+   * _executedCommands, saved to disk before the command runs), and sets a timer
+   * for the next one. Commands more than MAX_COMMAND_DELAY_MS late are skipped.
    */
-  _processScheduledCommands() {
+  async _processScheduledCommands() {
+    clearTimeout(this._commandTimer);
+    this._commandTimer = null;
     if (!this.schedule?.getCommands) return;
 
     const commands = this.schedule.getCommands();
     if (commands.length === 0) return;
 
-    const now = new Date();
+    await this._offlineDbReady;
+    if (!(await this._loadExecutedCommands())) {
+      log.error('Scheduled commands not run: cannot tell which ones already ran');
+      return;
+    }
+
+    const now = Date.now();
+    const due = [];
+    let nextTime = Infinity;
 
     for (const command of commands) {
       if (!command.code || !command.date) continue;
@@ -1630,27 +1779,62 @@ export class PlayerCore extends EventEmitter {
       // Skip already executed commands
       if (this._executedCommands.has(commandKey)) continue;
 
-      // Check if the command's scheduled time has arrived
-      const commandDate = new Date(command.date);
-      if (isNaN(commandDate.getTime())) {
+      const commandTime = new Date(command.date).getTime();
+      if (isNaN(commandTime)) {
         log.warn('Scheduled command has invalid date:', command.date);
         continue;
       }
 
-      if (now >= commandDate) {
-        log.info(`Executing scheduled command: ${command.code} (scheduled: ${command.date})`);
+      if (commandTime > now) {
+        nextTime = Math.min(nextTime, commandTime);
+      } else if (now - commandTime > MAX_COMMAND_DELAY_MS) {
+        log.info(`Skipping scheduled command ${command.code}: too late (scheduled: ${command.date})`);
+      } else if (this.schedule.matchesCriteria?.(command) === false) {
+        log.info(`Scheduled command ${command.code} not run: its criteria are not met`);
+      } else {
         this._executedCommands.add(commandKey);
-
-        // Handle built-in commands directly
-        if (command.code === 'collectNow') {
-          // Trigger immediate collection on next tick (avoid re-entrance)
-          setTimeout(() => this.collectNow().catch(e => log.error('collectNow command failed:', e)), 0);
-        } else {
-          // Emit event for platform layer to handle (reboot, restart, etc.)
-          this.emit(E.SCHEDULED_COMMAND, command);
-        }
+        due.push({ command, commandKey });
       }
     }
+
+    if (nextTime !== Infinity) {
+      clearTimeout(this._commandTimer);
+      this._commandTimer = setTimeout(
+        () => this._processScheduledCommands(),
+        Math.min(nextTime - now, MAX_COMMAND_WAIT_MS)
+      );
+    }
+
+    if (due.length === 0) return;
+
+    // Save first: a command such as reboot may end this process at once
+    if (!(await this._saveExecutedCommands(now))) {
+      for (const { commandKey } of due) this._executedCommands.delete(commandKey);
+      log.error('Scheduled commands not run: could not save them as executed');
+      return;
+    }
+
+    for (const { command } of due) {
+      log.info(`Executing scheduled command: ${command.code} (scheduled: ${command.date})`);
+
+      // Handle built-in commands directly
+      if (command.code === 'collectNow') {
+        // Trigger immediate collection on next tick (avoid re-entrance)
+        setTimeout(() => this.collectNow().catch(e => log.error('collectNow command failed:', e)), 0);
+      } else {
+        // Emit event for platform layer to handle (reboot, restart, etc.)
+        this.emit(E.SCHEDULED_COMMAND, command);
+      }
+    }
+  }
+
+  /** Save the executed commands to disk, dropping old ones. Resolves to false on failure. */
+  _saveExecutedCommands(now) {
+    for (const key of this._executedCommands) {
+      const time = new Date(key.slice(key.lastIndexOf('|') + 1)).getTime();
+      if (now - time > EXECUTED_COMMAND_KEEP_MS) this._executedCommands.delete(key);
+    }
+    return this._offlineSave('executedCommands', [...this._executedCommands], { durability: 'strict' });
   }
 
   /**
@@ -1659,10 +1843,12 @@ export class PlayerCore extends EventEmitter {
    */
   async _fetchWeatherData() {
     if (!this.xmds?.getWeather || !this.schedule?.setWeatherData) return;
+    if (this.xmds.schemaVersion < 7) return; // GetWeather was added in XMDS v7
 
     try {
       const weatherJson = await this.xmds.getWeather();
       const weatherData = typeof weatherJson === 'string' ? JSON.parse(weatherJson) : weatherJson;
+      if (weatherData?.error !== undefined) throw new Error(weatherData.message);
       this.schedule.setWeatherData(weatherData);
       log.info('Weather data updated:', Object.keys(weatherData).join(', '));
     } catch (e) {
@@ -1875,6 +2061,11 @@ export class PlayerCore extends EventEmitter {
       clearTimeout(this._timelineRecalcTimer);
       this._timelineRecalcTimer = null;
     }
+
+    clearTimeout(this._commandTimer);
+    this._commandTimer = null;
+    for (const timer of this._criteriaTimers) clearTimeout(timer);
+    this._criteriaTimers.clear();
 
     if (this.xmr) {
       this.xmr.stop();

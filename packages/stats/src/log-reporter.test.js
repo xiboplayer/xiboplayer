@@ -484,9 +484,24 @@ describe('formatLogs', () => {
       eventType: 'LAYOUT_LOAD_FAILED'
     }];
 
-    const xml = formatLogs(logs);
-    expect(xml).toContain('alertType="Player Fault"');
-    expect(xml).toContain('eventType="LAYOUT_LOAD_FAILED"');
+    // The CMS makes an alert of category "event" with these child elements
+    const doc = new DOMParser().parseFromString(formatLogs(logs), 'text/xml');
+    const el = doc.querySelector('log');
+    expect(el.getAttribute('category')).toBe('event');
+    expect(el.querySelector('eventType').textContent).toBe('Player Fault');
+    expect(el.querySelector('alertType').textContent).toBe('both');
+    expect(el.querySelector('refId').textContent).toBe('5000');
+    expect(el.querySelector('message').textContent).toBe('Layout failed to load');
+  });
+
+  it('should write faults as plain errors when the CMS gets them from ReportFaults', () => {
+    const xml = formatLogs([{
+      level: 'error', message: 'Layout failed to load', timestamp: new Date(),
+      alertType: 'Player Fault', eventType: 'LAYOUT_LOAD_FAILED'
+    }], { faultsAsEvents: false });
+    expect(xml).toContain('category="error"');
+    expect(xml).toContain('Layout failed to load');
+    expect(xml).not.toContain('alertType');
   });
 
   it('should not include alertType/eventType when not present', () => {
@@ -523,9 +538,8 @@ describe('formatLogs', () => {
     const xml = formatLogs(logs);
     const logCount = (xml.match(/<log /g) || []).length;
     expect(logCount).toBe(2);
-    // First log has fault fields
-    expect(xml).toContain('alertType="Player Fault"');
-    expect(xml).toContain('eventType="TEST_FAULT"');
+    // First log is a fault
+    expect(xml.match(/category="\w+"/g)).toEqual(['category="event"', 'category="audit"']);
   });
 
   it('should handle long messages', () => {

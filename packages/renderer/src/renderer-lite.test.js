@@ -2104,6 +2104,51 @@ describe('RendererLite', () => {
       vi.useRealTimers();
     });
 
+    describe('in preloaded and overlay layouts', () => {
+      const xlf = `
+        <layout width="1920" height="1080" duration="60">
+          <region id="r1" width="1920" height="1080" top="0" left="0"/>
+          <drawer id="d1" width="1920" height="1080" top="0" left="0">
+            <media id="dm1" type="image" duration="5" fileId="2">
+              <options><uri>drawer.png</uri></options>
+            </media>
+          </drawer>
+          <drawer id="d2" width="1920" height="1080" top="0" left="0"/>
+        </layout>
+      `;
+
+      it('should keep drawers hidden and stopped when a preloaded layout is shown', async () => {
+        await renderer.preloadLayout(xlf, 7);
+        const startSpy = vi.spyOn(renderer, 'startRegion');
+        renderer.showLayout(7);
+
+        expect(startSpy.mock.calls.map(([id]) => id)).toEqual(['r1']);
+        expect(renderer.regions.get('d1').element.style.display).toBe('none');
+        expect(renderer.regions.get('d2').element.style.display).toBe('none');
+
+        renderer.navigateToWidget('dm1');
+        expect(renderer.regions.get('d1').element.style.display).toBe('');
+      });
+
+      it('should not wait for drawer widgets to start the layout timer', async () => {
+        const waitSpy = vi.spyOn(renderer, 'waitForWidgetReady');
+        await renderer.preloadLayout(xlf, 7);
+        renderer.showLayout(7);
+
+        expect(waitSpy).not.toHaveBeenCalled();
+      });
+
+      it('should keep drawers hidden and stopped in an overlay', async () => {
+        const startSpy = vi.spyOn(renderer, 'startOverlayRegion');
+        await renderer.renderOverlay(xlf, 8);
+
+        const { regions } = renderer.activeOverlays.get(8);
+        expect(startSpy.mock.calls.map(([, id]) => id)).toEqual(['r1']);
+        expect(regions.get('d1').element.style.display).toBe('none');
+        expect(regions.get('d2').element.style.display).toBe('none');
+      });
+    });
+
     it('should reveal drawer region when navigateToWidget targets drawer widget', async () => {
       vi.useFakeTimers();
 
@@ -2597,6 +2642,20 @@ describe('RendererLite', () => {
       expect(layout.actions[0].layoutCode).toBe('promo-1');
     });
 
+    it('should drop the touch action of a layout when it ends', async () => {
+      const fired = [];
+      renderer.on('action-trigger', (data) => fired.push(data.layoutCode));
+      const region = '<region id="r1" width="100" height="100" top="0" left="0"/>';
+      await renderer.renderLayout(
+        `<layout><action actionType="navLayout" triggerType="touch" layoutCode="promo"/>${region}</layout>`, 1);
+      container.click();
+      expect(fired).toEqual(['promo']);
+
+      await renderer.renderLayout(`<layout>${region}</layout>`, 2);
+      container.click();
+      expect(fired).toEqual(['promo']);
+    });
+
     it('should return empty actions array when no layout-level actions', () => {
       const xlf = `
         <layout width="1920" height="1080" duration="60">
@@ -2609,6 +2668,69 @@ describe('RendererLite', () => {
       `;
       const layout = renderer.parseXlf(xlf);
       expect(layout.actions).toEqual([]);
+    });
+  });
+
+  describe('Touch actions on widgets shown in an iframe', () => {
+    const action = (code) =>
+      `<action actionType="navLayout" triggerType="touch" layoutCode="${code}"/>`;
+    const text = (id, inner = '') =>
+      `<media id="${id}" type="text" duration="10"><options/><raw>${id}</raw>${inner}</media>`;
+    const xlf = `
+      <layout width="1920" height="1080" duration="60">
+        <region id="r1" width="100" height="100" top="0" left="0">${text('w1', action('from-widget'))}</region>
+        <region id="r2" width="100" height="100" top="0" left="100">${action('from-region')}${text('w2')}</region>
+        <region id="r3" width="100" height="100" top="0" left="200">${text('w3')}</region>
+      </layout>
+    `;
+    let fired;
+
+    /** Tap an element inside the widget's own document */
+    function tap(widgetId, html, prepare) {
+      const region = [...renderer.regions.values()].find(r => r.widgetElements.has(widgetId));
+      const doc = region.widgetElements.get(widgetId).contentDocument;
+      const root = doc.createElement('div');
+      root.innerHTML = html;
+      doc.documentElement ? doc.documentElement.append(root) : doc.append(root);
+      const el = root.querySelector('.tap');
+      prepare?.(el);
+      el.dispatchEvent(new doc.defaultView.MouseEvent('click', { bubbles: true, cancelable: true }));
+    }
+
+    beforeEach(async () => {
+      fired = [];
+      renderer.on('action-trigger', (data) => fired.push(data.layoutCode));
+      await renderer.renderLayout(xlf, 1);
+    });
+
+    it('should fire the action of the widget and of its region', () => {
+      tap('w1', '<p class="tap">Zone 1</p>');
+      tap('w2', '<p class="tap">Zone 2</p>');
+      tap('w3', '<p class="tap">No action</p>');
+      expect(fired).toEqual(['from-widget', 'from-region']);
+    });
+
+    it('should leave taps on controls of the widget to the widget', () => {
+      tap('w1', '<button><span class="tap">Close</span></button>');
+      tap('w1', '<a href="#next" class="tap">Next</a>');
+      tap('w1', '<p class="tap">Handled</p>', el => el.addEventListener('click', e => e.preventDefault()));
+      expect(fired).toEqual([]);
+    });
+
+    it('should keep working after the widget loads again, firing once', () => {
+      const iframe = renderer.regions.get('r1').widgetElements.get('w1');
+      iframe.dispatchEvent(new Event('load'));
+      iframe.dispatchEvent(new Event('load'));
+      tap('w1', '<p class="tap">Zone 1</p>');
+      expect(fired).toEqual(['from-widget']);
+    });
+
+    it('should stop listening when the actions are removed', () => {
+      renderer.removeActionListeners();
+      const spy = vi.fn();
+      renderer.regions.get('r1').element.addEventListener('click', spy);
+      tap('w1', '<p class="tap">Zone 1</p>');
+      expect(spy).not.toHaveBeenCalled();
     });
   });
 

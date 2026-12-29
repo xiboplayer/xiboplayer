@@ -132,6 +132,19 @@ describe('RendererLite - Overlay Rendering', () => {
       expect(overlayDiv).not.toBeNull();
     });
 
+    it('should leave the layout underneath visible, also when it changes', async () => {
+      await renderer.renderLayout(mainLayoutXLF, 100);
+      await renderer.renderOverlay(overlayXLF, 200, 10);
+
+      expect(container.querySelector('#overlay_200').style.backgroundColor).toBe('');
+      expect(renderer.getCurrentLayoutId()).toBe(100);
+
+      await renderer.preloadLayout(mainLayoutXLF, 101);
+      renderer.showLayout(101);
+      expect(renderer.getCurrentLayoutId()).toBe(101);
+      expect(container.querySelector('#overlay_200')).not.toBeNull();
+    });
+
     it('should set correct z-index based on priority', async () => {
       await renderer.renderOverlay(overlayXLF, 200, 15);
 
