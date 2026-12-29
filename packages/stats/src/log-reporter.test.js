@@ -622,3 +622,156 @@ describe('formatFaults', () => {
     expect(parsed[1].code).toBe('FAULT_2');
   });
 });
+
+describe('LogReporter storage limits', () => {
+  let reporter;
+
+  beforeEach(async () => {
+    reporter = new LogReporter('limits-test', { maxEntries: 20 });
+    await reporter.init();
+    await reporter.clearAllLogs();
+  });
+
+  afterEach(async () => {
+    if (reporter?.db) {
+      await reporter.clearAllLogs();
+      reporter.db.close();
+    }
+  });
+
+  async function logAllLevels() {
+    await reporter.log('debug', 'debug message');
+    await reporter.log('info', 'info message');
+    await reporter.log('audit', 'audit message');
+    await reporter.log('warning', 'warning message');
+    await reporter.log('error', 'error message');
+  }
+
+  const levels = async () => (await reporter.getAllLogs()).map(l => l.level);
+
+  describe('setLevel', () => {
+    it('stores every level until a level is set', async () => {
+      await logAllLevels();
+      expect(await levels()).toEqual(['debug', 'info', 'audit', 'warning', 'error']);
+    });
+
+    it('stores only errors at CMS level "error"', async () => {
+      reporter.setLevel('error');
+      await logAllLevels();
+      expect(await levels()).toEqual(['error']);
+    });
+
+    it('stores info and above at CMS level "info"', async () => {
+      reporter.setLevel('info');
+      await logAllLevels();
+      expect(await levels()).toEqual(['info', 'audit', 'warning', 'error']);
+    });
+
+    it('stores everything at CMS levels "debug" and "trace"', async () => {
+      reporter.setLevel('trace');
+      await logAllLevels();
+      expect((await levels()).length).toBe(5);
+
+      await reporter.clearAllLogs();
+      reporter.setLevel('debug');
+      await logAllLevels();
+      expect((await levels()).length).toBe(5);
+    });
+
+    it('stores nothing at CMS level "off"', async () => {
+      reporter.setLevel('off');
+      await logAllLevels();
+      expect(await levels()).toEqual([]);
+    });
+
+    it('always stores player faults', async () => {
+      reporter.setLevel('off');
+      await reporter.reportFault('LAYOUT_LOAD_FAILED', 'Layout 1 failed');
+
+      const logs = await reporter.getAllLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0].alertType).toBe('Player Fault');
+    });
+
+    it('follows level changes', async () => {
+      reporter.setLevel('error');
+      await reporter.log('info', 'dropped');
+      reporter.setLevel('info');
+      await reporter.log('info', 'kept');
+
+      const logs = await reporter.getAllLogs();
+      expect(logs.map(l => l.message)).toEqual(['kept']);
+    });
+  });
+
+  describe('trim', () => {
+    it('keeps only the newest maxEntries logs', async () => {
+      for (let i = 0; i < 30; i++) {
+        await reporter.error(`message ${i}`);
+      }
+
+      const deleted = await reporter.trim();
+
+      expect(deleted).toBe(10);
+      const logs = await reporter.getAllLogs();
+      expect(logs).toHaveLength(20);
+      expect(logs[0].message).toBe('message 10');
+      expect(logs[19].message).toBe('message 29');
+    });
+
+    it('trims automatically while logging', async () => {
+      for (let i = 0; i < 100; i++) {
+        await reporter.error(`message ${i}`);
+      }
+
+      await vi.waitFor(async () => {
+        expect((await reporter.getAllLogs()).length).toBe(20);
+      });
+    });
+
+    it('trims a backlog left by an earlier run on init', async () => {
+      const big = new LogReporter('limits-test', { maxEntries: 1000 });
+      await big.init();
+      for (let i = 0; i < 30; i++) {
+        await big.error(`old ${i}`);
+      }
+      big.db.close();
+
+      const small = new LogReporter('limits-test', { maxEntries: 5 });
+      await small.init();
+      await vi.waitFor(async () => {
+        expect((await small.getAllLogs()).length).toBe(5);
+      });
+      small.db.close();
+    });
+
+    it('defaults to a limit of 10000 logs', () => {
+      expect(new LogReporter().maxEntries).toBe(10000);
+    });
+  });
+
+  describe('getSubmissionBatchSize', () => {
+    it('returns 50 normally and 300 with a backlog of 500 or more', async () => {
+      const r = new LogReporter('batch-test');
+      await r.init();
+      await r.clearAllLogs();
+
+      expect(await r.getSubmissionBatchSize()).toBe(50);
+
+      for (let i = 0; i < 499; i++) {
+        await r.error(`message ${i}`);
+      }
+      expect(await r.getSubmissionBatchSize()).toBe(50);
+
+      await r.error('message 499');
+      expect(await r.getSubmissionBatchSize()).toBe(300);
+
+      await r.clearAllLogs();
+      r.db.close();
+    });
+
+    it('returns 50 without a database', async () => {
+      expect(await new LogReporter().getSubmissionBatchSize()).toBe(50);
+    });
+  });
+});

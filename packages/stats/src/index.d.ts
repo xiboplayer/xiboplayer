@@ -18,13 +18,17 @@ export interface StatEntry {
 }
 
 export class StatsCollector {
+  constructor(cmsId?: string, options?: { maxEntries?: number });
   db: IDBDatabase | null;
+  maxEntries: number;
   init(): Promise<void>;
   startLayout(layoutId: number, scheduleId: number, options?: { enableStat?: boolean }): Promise<void>;
   endLayout(layoutId: number, scheduleId: number): Promise<void>;
   startWidget(mediaId: number, layoutId: number, scheduleId: number, widgetId?: string | number, options?: { enableStat?: boolean }): Promise<void>;
   endWidget(mediaId: number, layoutId: number, scheduleId: number): Promise<void>;
   recordEvent(tag: string, layoutId: number, widgetId: number, scheduleId: number): Promise<void>;
+  trim(): Promise<number>;
+  getSubmissionBatchSize(): Promise<number>;
   getStatsForSubmission(limit?: number): Promise<StatEntry[]>;
   getAggregatedStatsForSubmission(limit?: number): Promise<StatEntry[]>;
   clearSubmittedStats(stats: StatEntry[]): Promise<void>;
@@ -44,8 +48,11 @@ export interface LogEntry {
 }
 
 export class LogReporter {
+  constructor(cmsId?: string, options?: { maxEntries?: number });
   db: IDBDatabase | null;
+  maxEntries: number;
   init(): Promise<void>;
+  setLevel(cmsLevel: string): void;
   log(level: string, message: string, category?: string, extra?: any): Promise<void>;
   reportFault(code: string, reason: string, cooldownMs?: number): Promise<void>;
   getFaultsForSubmission(limit?: number): Promise<LogEntry[]>;
@@ -53,6 +60,8 @@ export class LogReporter {
   audit(message: string, category?: string): Promise<void>;
   info(message: string, category?: string): Promise<void>;
   debug(message: string, category?: string): Promise<void>;
+  trim(): Promise<number>;
+  getSubmissionBatchSize(): Promise<number>;
   getLogsForSubmission(limit?: number): Promise<LogEntry[]>;
   clearSubmittedLogs(logs: LogEntry[]): Promise<void>;
   getAllLogs(): Promise<LogEntry[]>;
