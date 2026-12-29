@@ -145,6 +145,13 @@ describe('RendererLite - Overlay Rendering', () => {
       expect(container.querySelector('#overlay_200')).not.toBeNull();
     });
 
+    it('should let touches around its regions reach the layout underneath', async () => {
+      await renderer.renderOverlay(overlayXLF, 200, 10);
+
+      expect(container.querySelector('#overlay_200').style.pointerEvents).toBe('none');
+      expect(container.querySelector('#overlay_200_region_overlay-1').style.pointerEvents).toBe('auto');
+    });
+
     it('should set correct z-index based on priority', async () => {
       await renderer.renderOverlay(overlayXLF, 200, 15);
 
@@ -211,6 +218,41 @@ describe('RendererLite - Overlay Rendering', () => {
 
       expect(endListener).toHaveBeenCalledWith(400);
 
+      vi.useRealTimers();
+    });
+
+    it('should report a complete play, but not an overlay that is taken away', async () => {
+      vi.useFakeTimers();
+      const played = vi.fn();
+      renderer.on('overlayPlayed', played);
+      const xlf = overlayXLF.replace('<layout ', '<layout duration="60" ');
+
+      await renderer.renderOverlay(xlf, 400);
+      renderer.stopOverlay(400);
+      expect(played).not.toHaveBeenCalled();
+
+      await renderer.renderOverlay(xlf, 400);
+      vi.advanceTimersByTime(60000);
+      expect(played).toHaveBeenCalledTimes(1);
+      expect(played).toHaveBeenCalledWith(400);
+      vi.useRealTimers();
+    });
+
+    it('should play again until it is stopped, one start and end per play', async () => {
+      vi.useFakeTimers();
+      const events = [];
+      renderer.on('overlayStart', (id, layout) => events.push(`start ${id} ${layout.duration}`));
+      renderer.on('overlayEnd', (id) => events.push(`end ${id}`));
+
+      await renderer.renderOverlay(overlayXLF.replace('<layout ', '<layout duration="60" '), 400);
+      vi.advanceTimersByTime(120000);
+      expect(events).toEqual(['start 400 60', 'end 400', 'start 400 60', 'end 400', 'start 400 60']);
+
+      // Stopped by a listener when a play ends: it does not start again
+      renderer.on('overlayPlayed', (id) => renderer.stopOverlay(id));
+      vi.advanceTimersByTime(180000);
+      expect(events.filter(e => e.startsWith('start'))).toHaveLength(3);
+      expect(renderer.getActiveOverlays()).toEqual([]);
       vi.useRealTimers();
     });
   });

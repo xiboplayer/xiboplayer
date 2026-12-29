@@ -1087,6 +1087,33 @@ describe('PlayerCore', () => {
       vi.clearAllTimers();
     });
 
+    it('should start its duration again when it is pushed again', async () => {
+      vi.useFakeTimers();
+      const revert = createSpy();
+      core.on('revert-to-schedule', revert);
+
+      await core.overlayLayout('555', { duration: 60 });
+      vi.advanceTimersByTime(50_000);
+      await core.overlayLayout('555', { duration: 60 });
+      vi.advanceTimersByTime(50_000);
+      expect(revert).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(11_000);
+      expect(revert).toHaveBeenCalledTimes(1);
+
+      // Same for a changed layout, also after a revert by hand
+      await core.changeLayout('555', { duration: 60 });
+      await core.revertToSchedule();
+      await core.changeLayout('555', { duration: 0 });
+      vi.advanceTimersByTime(3600_000);
+      expect(core.isLayoutOverridden()).toBe(true);
+
+      // Longer than a timer can hold (24.8 days)
+      await core.changeLayout('555', { duration: 30 * 86400 });
+      vi.advanceTimersByTime(1000);
+      expect(core.isLayoutOverridden()).toBe(true);
+      vi.useRealTimers();
+    });
+
     it('should overwrite previous layout override', async () => {
       await core.overlayLayout('100');
       expect(core._layoutOverride).toEqual({ layoutId: 100, type: 'overlay', duration: 0 });
@@ -1331,6 +1358,48 @@ describe('PlayerCore', () => {
         expect((await run(commands, 204)).result).toMatchObject({ success: true });
         core.removeAllListeners('command-result');
         expect((await run(commands, 200)).result).toMatchObject({ success: false, status: 200 });
+      });
+
+      describe('when the page is served by the local server', () => {
+        const PAGE = window.location.href;
+        beforeEach(() => globalThis.jsdom.reconfigure({ url: 'http://localhost:8765/player/pwa/' }));
+        afterEach(() => globalThis.jsdom.reconfigure({ url: PAGE }));
+
+        const commands = { X: { commandString: 'http|http://relay.local/on|text/plain|{"method":"PUT"}', validationString: '' } };
+        const relay = async (status, answer) => {
+          const spy = createSpy();
+          core.on('command-result', spy);
+          global.fetch = vi.fn(async (url) => (url === '/http-command'
+            ? { ok: status === 200, status, json: async () => answer }
+            : { ok: true, status: 200 }));
+          await core.executeCommand('X', commands);
+          core.removeAllListeners('command-result');
+          return spy.mock.calls[0][0];
+        };
+
+        it('should let the server send it, as the CMS wrote it', async () => {
+          const result = await relay(200, { status: 204, body: '', truncated: false });
+          expect(result).toEqual({ code: 'X', success: true, status: 204 });
+          expect(global.fetch).toHaveBeenCalledTimes(1);
+          const [url, options] = global.fetch.mock.calls[0];
+          expect(url).toBe('/http-command');
+          expect(options.method).toBe('POST');
+          expect(JSON.parse(options.body)).toEqual({ commandString: commands.X.commandString });
+        });
+
+        it('should fail when the device refuses it', async () => {
+          expect(await relay(200, { status: 500 })).toEqual({ code: 'X', success: false, status: 500 });
+        });
+
+        it.each([403, 400, 502, 504])('should report why the server did not send it (%s)', async (status) => {
+          expect(await relay(status, { error: 'why' })).toEqual({ code: 'X', success: false, reason: 'why' });
+          expect(global.fetch).toHaveBeenCalledTimes(1);
+        });
+
+        it('should call the device itself if the server is too old to do it', async () => {
+          expect(await relay(404, {})).toEqual({ code: 'X', success: true, status: 200 });
+          expect(global.fetch.mock.calls[1]).toEqual(['http://relay.local/on', expect.objectContaining({ method: 'PUT' })]);
+        });
       });
 
       it('should report options it cannot read, and send nothing', async () => {
@@ -2274,6 +2343,84 @@ describe('PlayerCore', () => {
 
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith({ code: 'reboot', date: pastDate });
+    });
+  });
+
+  describe('First start of a display', () => {
+    it('should try again when the CMS refuses it, until it is approved', async () => {
+      vi.useFakeTimers();
+      const approved = mockXmds.registerDisplay;
+      mockXmds.registerDisplay = vi.fn(async () => ({ code: 'WAITING', message: 'Awaiting approval', settings: null }));
+      mockXmds.requiredFiles.mockRejectedValueOnce(new Error('SOAP Fault: This Display is not authorised.'));
+      const complete = createSpy();
+      core.on('collection-complete', complete);
+
+      await expect(core.collect()).rejects.toThrow('not authorised');
+      expect(core.collectionInterval).toBeNull();
+
+      mockXmds.registerDisplay = approved;
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      expect(approved).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(core.isInOfflineMode()).toBe(false);
+      expect(core._currentCollectInterval).toBe(300); // back to the interval of the CMS
+      vi.useRealTimers();
+    });
+
+    it('should not replace the saved settings when the CMS refuses it', async () => {
+      const saved = { settings: { collectInterval: '300' } };
+      core._offlineCache = { schedule: { default: '0' }, settings: saved, requiredFiles: null };
+      mockXmds.registerDisplay = vi.fn(async () => ({ code: 'WAITING', settings: null }));
+      mockXmds.requiredFiles.mockRejectedValue(new Error('SOAP Fault: This Display is not authorised.'));
+
+      await core.collect();
+
+      expect(core._offlineCache.settings).toBe(saved);
+      expect(core.isInOfflineMode()).toBe(true);
+      expect(core.collectionInterval).not.toBeNull();
+    });
+  });
+
+  describe('Scheduled overlays', () => {
+    let current;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      current = [];
+      mockSchedule.getCurrentOverlays = () => current;
+      mockSchedule.schedule = { default: '999', overlays: [{ file: '5' }] };
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('should be announced when they start and end, also between collections', async () => {
+      const spy = createSpy();
+      core.on('overlays-scheduled', spy);
+      await core.collect();
+      expect(spy).not.toHaveBeenCalled();
+
+      current = [{ file: '5', priority: 2, scheduleid: '50' }];
+      vi.advanceTimersByTime(10_000);
+      expect(spy).toHaveBeenLastCalledWith([{ layoutId: 5, priority: 2, scheduleId: 50 }]);
+      vi.advanceTimersByTime(60_000);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      current = [];
+      vi.advanceTimersByTime(10_000);
+      expect(spy).toHaveBeenLastCalledWith([]);
+    });
+
+    it('should end when they are removed from the schedule', () => {
+      const spy = createSpy();
+      current = [{ file: '5', priority: 0, scheduleid: '50' }];
+      core.on('overlays-scheduled', spy);
+      core.checkSchedule();
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      current = [];
+      mockSchedule.schedule = { default: '999', overlays: [] };
+      core.checkSchedule();
+      expect(spy).toHaveBeenLastCalledWith([]);
+      expect(core._overlayTimer).toBeNull();
     });
   });
 

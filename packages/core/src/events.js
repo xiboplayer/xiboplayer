@@ -33,6 +33,7 @@ export const CORE_EVENTS = Object.freeze({
 
   // Overlay
   OVERLAY_LAYOUT_REQUEST: 'overlay-layout-request',
+  OVERLAYS_SCHEDULED: 'overlays-scheduled',
   REVERT_TO_SCHEDULE: 'revert-to-schedule',
 
   // Sync

@@ -21,6 +21,7 @@ import { MousePointer } from './mouse-pointer.js';
 import { applyPlayerArea } from './player-area.js';
 import { limitScreenshot } from './screenshot-size.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
+import { OverlayManager } from './overlays.js';
 import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 
@@ -75,7 +76,9 @@ class PwaPlayer {
   private displaySettings: any = null;
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
-  private _pushedOverlayId: number | null = null; // Overlay layout pushed over XMR
+  private overlays!: OverlayManager;
+  private _overlayScheduleIds = new Map<number, number>(); // Scheduled overlay layout → its event
+  private _pendingOverlays = new Set<number>(); // Overlay layouts that wait for their files
   private preparingLayoutId: number | null = null; // Guard against concurrent prepareLayout calls
   private _pendingRetryLayoutId: number | null = null; // Queued retry when check-pending-layout arrives during preparation
   private _screenshotInterval: any = null;
@@ -195,6 +198,11 @@ class PwaPlayer {
         }
       }
     );
+
+    this.overlays = new OverlayManager(this.renderer, (layoutId) => this.loadOverlay(layoutId), (layoutId, error) => {
+      log.error('Failed to show overlay layout:', layoutId, error);
+      this.reportFault('LAYOUT_LOAD_FAILED', `Failed to show overlay layout ${layoutId}: ${error?.message || error}`, { layoutId });
+    });
 
     // Create PlayerCore (with CMS-namespaced offline cache DB)
     this.core = new PlayerCore({
@@ -726,7 +734,8 @@ class PwaPlayer {
         if (!this.setupOverlay) {
           this.setupOverlay = new SetupOverlay();
         }
-        this.setupOverlay.show();
+        // Once per rejection: collections go on, and it may have been closed by hand
+        if (!this._displayRejected) this.setupOverlay.show();
         this._displayRejected = true;
         return;
       }
@@ -751,17 +760,38 @@ class PwaPlayer {
     // Overlay layout push from XMR
     this.core.on(E.OVERLAY_LAYOUT_REQUEST, async (layoutId: number) => {
       log.info('Overlay layout requested:', layoutId);
-      this.stopPushedOverlay();
-      this._pushedOverlayId = layoutId;
-      await this.showPushedOverlay();
+      await this.overlays.push(layoutId);
     });
 
-    this.renderer.on('overlayEnd', (layoutId: number) => this.core.overlayPlayed(layoutId));
+    // Overlays scheduled in the CMS
+    this.core.on(E.OVERLAYS_SCHEDULED, async (overlays: Array<{ layoutId: number; priority: number; scheduleId: number }>) => {
+      this._overlayScheduleIds = new Map(overlays.map(o => [o.layoutId, o.scheduleId]));
+      await this.overlays.setScheduled(overlays);
+    });
+
+    this.renderer.on('overlayPlayed', (layoutId: number) => {
+      this.core.overlayPlayed(layoutId);
+      if (this._overlayScheduleIds.has(layoutId)) {
+        scheduleManager.recordPlay(String(layoutId)); // for its plays per hour
+        this.core.checkOverlays();
+      }
+    });
+
+    // Proof of play
+    this.renderer.on('overlayStart', (layoutId: number, layout: any) => {
+      if (layout?.enableStat === false) return;
+      this.statsCollector?.startLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
+        .catch((err: any) => log.error('Failed to start overlay stat:', err));
+    });
+    this.renderer.on('overlayEnd', (layoutId: number) => {
+      this.statsCollector?.endLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
+        .catch((err: any) => log.error('Failed to end overlay stat:', err));
+    });
 
     // Revert to schedule (undo XMR layout override)
     this.core.on(E.REVERT_TO_SCHEDULE, () => {
       log.info('Reverting to scheduled content');
-      this.stopPushedOverlay();
+      this.overlays.clearPushed();
       this.updateStatus('Reverting to schedule...');
     });
 
@@ -806,9 +836,10 @@ class PwaPlayer {
 
     // Handle check-pending-layout events — layout was pending download, now ready
     this.core.on(E.CHECK_PENDING_LAYOUT, async (layoutId: number) => {
-      if (layoutId === this._pushedOverlayId) {
-        await this.showPushedOverlay();
-        return;
+      if (this._pendingOverlays.delete(layoutId)) {
+        this.core.pendingLayouts.delete(layoutId);
+        await this.overlays.update();
+        if (!this.scheduledLayoutIds.has(layoutId)) return;
       }
       await this.prepareLayout(layoutId);
       this.renderer.showLayout(layoutId);
@@ -1898,7 +1929,8 @@ class PwaPlayer {
 
       // If a new layout is already pending download, don't advance
       // (avoids redundant XMDS calls and duplicate download requests)
-      const pending = this.core.getPendingLayouts().filter(id => id !== this._pushedOverlayId);
+      const pending = this.core.getPendingLayouts()
+        .filter(id => this.scheduledLayoutIds.has(id) || !this._pendingOverlays.has(id));
       if (pending.length > 0) {
         log.info(`Layout ${pending[0]} pending download, skipping advance`);
         return;
@@ -2134,43 +2166,27 @@ class PwaPlayer {
   }
 
   /**
-   * Show the overlay pushed over XMR on top of the current layout. If its files
-   * are not here yet, it is marked as pending and shown once they are.
+   * Get an overlay layout ready to render. If its files are not here yet, it is
+   * marked as pending, and CHECK_PENDING_LAYOUT follows once they are.
    */
-  private async showPushedOverlay() {
-    const layoutId = this._pushedOverlayId;
-    if (layoutId === null) return;
-    try {
-      const xlfXml = await (await store.get(`${STORE_PREFIX}/layouts`, String(layoutId)))?.text();
-      if (!xlfXml) {
-        log.info('Overlay layout not in cache yet, marking as pending:', layoutId);
-        this.core.setPendingLayout(layoutId, [String(layoutId)]);
-        return;
-      }
-      const xlfDoc = new DOMParser().parseFromString(xlfXml, 'text/xml');
-      const { allMedia } = this.getMediaIds(xlfDoc);
-      if (!await this.checkAllMediaCached(allMedia)) {
-        log.info('Waiting for the media of overlay layout', layoutId);
-        this.core.setPendingLayout(layoutId, allMedia);
-        return;
-      }
-      await this.fetchWidgetHtml(xlfDoc, layoutId);
-      this.core.pendingLayouts.delete(layoutId);
-      if (this._pushedOverlayId !== layoutId) return; // reverted meanwhile
-      await this.renderer.renderOverlay(xlfXml, layoutId);
-    } catch (error: any) {
-      log.error('Failed to show overlay layout:', layoutId, error);
-      this.reportFault('LAYOUT_LOAD_FAILED', `Failed to show overlay layout ${layoutId}: ${error?.message || error}`, { layoutId });
+  private async loadOverlay(layoutId: number): Promise<string | null> {
+    const xlfXml = await (await store.get(`${STORE_PREFIX}/layouts`, String(layoutId)))?.text();
+    if (!xlfXml) {
+      log.info('Overlay layout not in cache yet, marking as pending:', layoutId);
+      this._pendingOverlays.add(layoutId);
+      this.core.setPendingLayout(layoutId, [String(layoutId)]);
+      return null;
     }
-  }
-
-  /** Remove the overlay pushed over XMR, if any */
-  private stopPushedOverlay() {
-    const layoutId = this._pushedOverlayId;
-    this._pushedOverlayId = null;
-    if (layoutId === null) return;
-    this.core.pendingLayouts.delete(layoutId);
-    if (this.renderer.getActiveOverlays().includes(layoutId)) this.renderer.stopOverlay(layoutId);
+    const xlfDoc = new DOMParser().parseFromString(xlfXml, 'text/xml');
+    const { allMedia } = this.getMediaIds(xlfDoc);
+    if (!await this.checkAllMediaCached(allMedia)) {
+      log.info('Waiting for the media of overlay layout', layoutId);
+      this._pendingOverlays.add(layoutId);
+      this.core.setPendingLayout(layoutId, allMedia);
+      return null;
+    }
+    await this.fetchWidgetHtml(xlfDoc, layoutId);
+    return xlfXml;
   }
 
   /**

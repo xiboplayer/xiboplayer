@@ -84,6 +84,9 @@ const OFFLINE_STORE = 'cache';
 const MAX_COMMAND_DELAY_MS = 5 * 60 * 1000;
 // How long to remember executed commands (the CMS lists past ones for about an hour)
 const EXECUTED_COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const OVERLAY_CHECK_MS = 10 * 1000;
+// Wait between collections while the CMS has not given an interval yet
+const FIRST_COLLECTION_RETRY_MS = 60 * 1000;
 // Longest wait for the next command, so a corrected clock is noticed
 const MAX_COMMAND_WAIT_MS = 60 * 60 * 1000;
 
@@ -112,6 +115,37 @@ function parseHttpCommand(commandString) {
     options.body = typeof body === 'string' ? body : JSON.stringify(body);
   }
   return { url, options };
+}
+
+/** Whether this page comes from our local server (Electron, Chromium kiosk) */
+function hasLocalServer() {
+  return Boolean(globalThis.electronAPI?.isElectron)
+    || /^http:\/\/(localhost|127\.[\d.]+|\[::1\])(:|\/|$)/.test(globalThis.location?.href || '');
+}
+
+/**
+ * Send an HTTP command to its device. CORS keeps a page from reaching most devices,
+ * so the local server does it, if there is one: it only sends commands of the CMS.
+ * @param {string} commandString - As received from the CMS
+ * @returns {Promise<number>} HTTP status given by the device
+ */
+async function sendHttpCommand(commandString) {
+  const { url, options } = parseHttpCommand(commandString);
+  if (hasLocalServer()) {
+    const relay = await fetch('/http-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ commandString }),
+      signal: AbortSignal.timeout(15000), // the server waits 10s for the device
+    });
+    if (relay.status !== 404) { // 404: a server without this route
+      const answer = await relay.json();
+      if (relay.status !== 200) throw new Error(answer.error || `Local server: ${relay.status}`);
+      return answer.status;
+    }
+  }
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) });
+  return response.status;
 }
 
 export class PlayerCore extends EventEmitter {
@@ -145,6 +179,7 @@ export class PlayerCore extends EventEmitter {
     this.currentLayoutId = null;
     this.collecting = false;
     this.collectionInterval = null;
+    this._firstCollectionTimer = null;
     this.pendingLayouts = new Map(); // layoutId -> required media IDs
     this._layoutMediaStatus = new Map(); // layoutFile → { ready: boolean, missing: string[] }
     this.offlineMode = false; // Track whether we're currently in offline mode
@@ -162,6 +197,9 @@ export class PlayerCore extends EventEmitter {
 
     // Layout override state (for changeLayout/overlayLayout via XMR → revertToSchedule)
     this._layoutOverride = null; // { layoutId, type: 'change'|'overlay' }
+    this._autoRevertTimer = null;
+    this._lastOverlays = '[]'; // scheduled overlays last announced, as JSON
+    this._overlayTimer = null;
     this._lastRequiredFiles = []; // Track files for MediaInventory
 
     // Scheduled commands tracking (avoid re-executing same command).
@@ -219,13 +257,14 @@ export class PlayerCore extends EventEmitter {
    * @param {string} label - Description for logging
    */
   _scheduleAutoRevert(id, duration, label) {
+    clearTimeout(this._autoRevertTimer); // of an earlier override
     if (duration > 0) {
-      setTimeout(() => {
+      this._autoRevertTimer = setTimeout(() => {
         if (this._layoutOverride?.layoutId === id) {
           log.info(`${label} duration expired (${duration}s), reverting to schedule`);
           this.revertToSchedule();
         }
-      }, duration * 1000);
+      }, Math.min(duration * 1000, 2 ** 31 - 1)); // longest timer: 24.8 days
     }
   }
 
@@ -462,7 +501,33 @@ export class PlayerCore extends EventEmitter {
       this.emit(E.NO_LAYOUTS_SCHEDULED);
     }
 
+    this.checkOverlays();
     this.logUpcomingTimeline();
+  }
+
+  /**
+   * Announce the scheduled overlays when they change. They can start and end at
+   * any moment, so while the schedule has any this runs every few seconds.
+   */
+  checkOverlays() {
+    const overlays = (this.schedule.getCurrentOverlays?.() || []).map(o => ({
+      layoutId: parseLayoutFile(o.file),
+      priority: o.priority || 0,
+      scheduleId: parseInt(o.scheduleid, 10) || 0,
+    }));
+    const key = JSON.stringify(overlays);
+    if (key !== this._lastOverlays) {
+      this._lastOverlays = key;
+      log.info('Scheduled overlays:', overlays.map(o => o.layoutId));
+      this.emit(E.OVERLAYS_SCHEDULED, overlays);
+    }
+
+    if (this.schedule.schedule?.overlays?.length > 0) {
+      this._overlayTimer ??= setInterval(() => this.checkOverlays(), OVERLAY_CHECK_MS);
+    } else {
+      clearInterval(this._overlayTimer);
+      this._overlayTimer = null;
+    }
   }
 
   /**
@@ -683,15 +748,28 @@ export class PlayerCore extends EventEmitter {
       throw error;
     } finally {
       this.collecting = false;
+      this._retryFirstCollection();
     }
+  }
+
+  /**
+   * The collection timer starts with the settings of the CMS. Until there are any,
+   * e.g. for a new display that waits for approval, try again every minute.
+   */
+  _retryFirstCollection() {
+    clearTimeout(this._firstCollectionTimer);
+    if (this.collectionInterval) return;
+    this._firstCollectionTimer = setTimeout(() => {
+      this.collect().catch(() => {}); // reported by collect()
+    }, FIRST_COLLECTION_RETRY_MS);
   }
 
   /**
    * Process registration result — offline exit, settings, sync config, tags, commands.
    */
   _processRegistration(regResult) {
-    // Cache settings for offline use
-    this._offlineSave('settings', regResult);
+    // Cache settings for offline use (a refused display gets none: keep the last ones)
+    if (regResult.settings) this._offlineSave('settings', regResult);
 
     // Exit offline mode if we were in it
     if (this.offlineMode) {
@@ -1508,6 +1586,7 @@ export class PlayerCore extends EventEmitter {
     log.info('Reverting to scheduled content');
     const wasOverlay = this._layoutOverride?.type === 'overlay';
     this._layoutOverride = null;
+    clearTimeout(this._autoRevertTimer);
     if (wasOverlay) {
       // The layout underneath never stopped
       this.emit(E.REVERT_TO_SCHEDULE);
@@ -1560,15 +1639,14 @@ export class PlayerCore extends EventEmitter {
     // Only HTTP commands are possible in a browser
     if (commandString.startsWith('http|')) {
       try {
-        const { url, options } = parseHttpCommand(commandString);
-        const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10000) });
+        const status = await sendHttpCommand(commandString);
         // The validation string is a regular expression for the output: here, the status
         const success = command.validationString
-          ? new RegExp(command.validationString).test(String(response.status))
-          : response.ok;
+          ? new RegExp(command.validationString).test(String(status))
+          : status >= 200 && status < 300;
         this._lastCommandSuccess = success;
-        log.info(`HTTP command ${commandCode} result: ${response.status}`);
-        this.emit(E.COMMAND_RESULT, { code: commandCode, success, status: response.status });
+        log.info(`HTTP command ${commandCode} result: ${status}`);
+        this.emit(E.COMMAND_RESULT, { code: commandCode, success, status });
       } catch (error) {
         this._lastCommandSuccess = false;
         log.error(`HTTP command ${commandCode} failed:`, error);
@@ -2062,6 +2140,9 @@ export class PlayerCore extends EventEmitter {
       this._timelineRecalcTimer = null;
     }
 
+    clearTimeout(this._firstCollectionTimer);
+    clearInterval(this._overlayTimer);
+    clearTimeout(this._autoRevertTimer);
     clearTimeout(this._commandTimer);
     this._commandTimer = null;
     for (const timer of this._criteriaTimers) clearTimeout(timer);

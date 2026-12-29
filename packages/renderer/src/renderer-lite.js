@@ -1932,6 +1932,7 @@ export class RendererLite {
       height: regionConfig.height * sf,
       complete: false,
       isDrawer: regionConfig.isDrawer || false,
+      isCanvas: regionConfig.isCanvas || false,
       widgetElements: new Map(),
       ...stateProps,
     };
@@ -1945,10 +1946,7 @@ export class RendererLite {
     const region = this._createRegionEntry(
       regionConfig,
       `region_${regionConfig.id}`,
-      this.container,
-      {
-        isCanvas: regionConfig.isCanvas || false,
-      }
+      this.container
     );
 
     // Filter expired widgets (fromDt/toDt time-gating within XLF)
@@ -4226,7 +4224,7 @@ export class RendererLite {
       overlayDiv.style.width = '100%';
       overlayDiv.style.height = '100%';
       overlayDiv.style.zIndex = String(1000 + priority); // Higher priority = higher z-index
-      overlayDiv.style.pointerEvents = 'auto'; // Enable clicks on overlay
+      overlayDiv.style.pointerEvents = 'none'; // Only its regions take touches
       // No background: the layout underneath stays visible around the regions
 
       // Calculate scale for overlay layout
@@ -4241,9 +4239,9 @@ export class RendererLite {
           overlayDiv,
           {
             className: 'renderer-lite-region overlay-region',
-            isCanvas: regionConfig.isCanvas || false,
           }
         );
+        region.element.style.pointerEvents = 'auto';
         overlayRegions.set(regionConfig.id, region);
       }
 
@@ -4285,17 +4283,19 @@ export class RendererLite {
         this.startOverlayRegion(layoutId, regionId);
       }
 
-      // Set overlay timer based on duration
-      if (layout.duration > 0) {
-        const durationMs = layout.duration * 1000;
-        const overlayState = this.activeOverlays.get(layoutId);
-        if (overlayState) {
-          overlayState.timer = setTimeout(() => {
-            this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
-            this.emit('overlayEnd', layoutId);
-          }, durationMs);
-        }
-      }
+      // Its regions go on until it is stopped: report each play of its duration
+      const overlayState = this.activeOverlays.get(layoutId);
+      const startPlay = () => {
+        overlayState.timer = setTimeout(() => {
+          this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
+          this.emit('overlayEnd', layoutId);
+          this.emit('overlayPlayed', layoutId); // unlike overlayEnd, not sent by stopOverlay()
+          if (this.activeOverlays.get(layoutId) !== overlayState) return; // stopped by a listener
+          this.emit('overlayStart', layoutId, layout);
+          startPlay();
+        }, layout.duration * 1000);
+      };
+      if (overlayState && layout.duration > 0) startPlay();
 
       this.log.info(`Overlay ${layoutId} started`);
 

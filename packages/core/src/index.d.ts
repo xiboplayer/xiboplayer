@@ -64,6 +64,7 @@ export class PlayerCore {
   revertToSchedule(): Promise<void>;
   updateCriteria(updates: Array<{ metric: string; value: string; ttl: number }>): void;
   overlayPlayed(layoutId: number): void;
+  checkOverlays(): void;
   requestLayoutChange(layoutId: number): Promise<void>;
 
   notifyMediaReady(fileId: number | string, fileType?: string): void;
