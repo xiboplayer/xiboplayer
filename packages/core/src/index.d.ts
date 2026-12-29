@@ -40,6 +40,7 @@ export class PlayerCore {
   emit(event: string, ...args: any[]): void;
 
   collect(): Promise<void>;
+  setClient(xmds: any): void;
   collectNow(): Promise<void>;
   collectOffline(): void;
 

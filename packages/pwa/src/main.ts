@@ -457,33 +457,13 @@ class PwaPlayer {
       if (protocol === 'xmds' && forceProtocol === undefined) {
         this.protocolDetector.startAutoReprobe(config, (newClient: any) => {
           this.xmds = newClient;
+          this.core?.setClient(newClient);
+          this.forwardAuthToken(newClient);
           log.info('[Protocol] Promoted from XMDS back to REST — live client swapped');
         });
       }
 
-      // Browser-mode: forward the REST client's JWT token to the
-      // Service Worker so its cache-through layer (RequestHandlerBrowser)
-      // can inject the `Authorization: Bearer <jwt>` header on CMS
-      // cache-miss fetches. No-op when the client doesn't expose a
-      // token (XMDS) or when no SW is controlling (Electron wrapper).
-      //
-      // Protocol contract lives in
-      //   packages/sw/src/request-handler-browser.js (see the
-      //   `AuthTokenMessage` typedef in the top-of-file JSDoc).
-      // Message shape: `{ type: 'AUTH_TOKEN', token: string }`.
-      if ((client as any).getToken && navigator.serviceWorker?.controller) {
-        const origAuth = (client as any)._authenticate?.bind(client);
-        if (origAuth) {
-          (client as any)._authenticate = async function(...args: any[]) {
-            const result = await origAuth(...args);
-            const token = (client as any).getToken();
-            if (token && navigator.serviceWorker.controller) {
-              navigator.serviceWorker.controller.postMessage({ type: 'AUTH_TOKEN', token });
-            }
-            return result;
-          };
-        }
-      }
+      this.forwardAuthToken(client);
 
       // Initialize stats collector (namespaced by CMS ID)
       const cmsId = config.activeCmsId;
@@ -2585,6 +2565,34 @@ class PwaPlayer {
         text += ` | Sync: ${sc.isLead ? 'LEAD' : `FOLLOWER → ${relay}`} (group ${sc.syncGroupId || sc.syncGroup})`;
       }
       configEl.textContent = text;
+    }
+  }
+
+  /**
+   * Browser-mode: forward the REST client's JWT token to the
+   * Service Worker so its cache-through layer (RequestHandlerBrowser)
+   * can inject the `Authorization: Bearer <jwt>` header on CMS
+   * cache-miss fetches. No-op when the client doesn't expose a
+   * token (XMDS) or when no SW is controlling (Electron wrapper).
+   *
+   * Protocol contract lives in
+   *   packages/sw/src/request-handler-browser.js (see the
+   *   `AuthTokenMessage` typedef in the top-of-file JSDoc).
+   * Message shape: `{ type: 'AUTH_TOKEN', token: string }`.
+   */
+  private forwardAuthToken(client: any) {
+    if (client.getToken && navigator.serviceWorker?.controller) {
+      const origAuth = client._authenticate?.bind(client);
+      if (origAuth) {
+        client._authenticate = async function(...args: any[]) {
+          const result = await origAuth(...args);
+          const token = client.getToken();
+          if (token && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'AUTH_TOKEN', token });
+          }
+          return result;
+        };
+      }
     }
   }
 

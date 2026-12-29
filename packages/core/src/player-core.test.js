@@ -2229,6 +2229,28 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('setClient', () => {
+    it('should use the new client for everything, starting from scratch', async () => {
+      const register = { settings: {}, checkRf: 'same', checkSchedule: 'same' };
+      mockXmds.registerDisplay.mockResolvedValue(register);
+      await core.collect();
+
+      const rest = {
+        registerDisplay: vi.fn(async () => register),
+        requiredFiles: vi.fn(async () => ({ files: [], purge: [] })),
+        schedule: vi.fn(async () => ({ default: '0', layouts: [], campaigns: [] })),
+        mediaInventory: vi.fn(async () => {}),
+      };
+      core.setClient(rest);
+      await core.collect();
+
+      expect(mockXmds.registerDisplay).toHaveBeenCalledTimes(1);
+      expect(rest.registerDisplay).toHaveBeenCalledTimes(1);
+      expect(rest.requiredFiles).toHaveBeenCalledTimes(1);
+      expect(rest.schedule).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('XMR disabled in the CMS', () => {
     it('should not connect to the address DISABLED', async () => {
       await core.initializeXmr({ settings: { xmrWebSocketAddress: 'DISABLED' } });

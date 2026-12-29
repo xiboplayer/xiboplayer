@@ -443,6 +443,16 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Use another CMS client from now on, e.g. after changing from SOAP to REST.
+   * Each transport describes files its own way, so the next collection gets everything.
+   */
+  setClient(xmds) {
+    this.xmds = xmds;
+    this._lastCheckRf = null;
+    this._lastCheckSchedule = null;
+  }
+
+  /**
    * Force an immediate collection (used by platform layer on 'online' event)
    */
   async collectNow() {
