@@ -1898,7 +1898,7 @@ describe('PlayerCore', () => {
       expect(core._executedCommands.size).toBe(0);
     });
 
-    it('should detect and emit scheduled commands whose time has arrived', () => {
+    it('should detect and emit scheduled commands whose time has arrived', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1907,13 +1907,13 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: pastDate }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith({ code: 'reboot', date: pastDate });
     });
 
-    it('should not execute commands whose time has not arrived', () => {
+    it('should not execute commands whose time has not arrived', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1922,12 +1922,12 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: futureDate }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).not.toHaveBeenCalled();
     });
 
-    it('should not re-execute already executed commands', () => {
+    it('should not re-execute already executed commands', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1936,14 +1936,14 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: pastDate }
       ]);
 
-      core._processScheduledCommands();
-      core._processScheduledCommands(); // Call again
+      await core._processScheduledCommands();
+      await core._processScheduledCommands(); // Call again
 
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
-    it('should handle collectNow command directly without emitting scheduled-command', () => {
-      vi.useFakeTimers();
+    it('should handle collectNow command directly without emitting scheduled-command', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // IndexedDB needs setImmediate
 
       const spy = createSpy();
       core.on('scheduled-command', spy);
@@ -1953,7 +1953,7 @@ describe('PlayerCore', () => {
         { code: 'collectNow', date: pastDate }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       // collectNow is handled internally, not emitted as scheduled-command
       expect(spy).not.toHaveBeenCalled();
@@ -1962,19 +1962,17 @@ describe('PlayerCore', () => {
       vi.useRealTimers();
     });
 
-    it('should clear _executedCommands when schedule changes during collection', async () => {
-      // Pre-populate executed commands
+    it('should keep _executedCommands when schedule changes during collection', async () => {
       core._executedCommands.add('reboot|2026-01-01');
       core._executedCommands.add('restart|2026-01-02');
-      expect(core._executedCommands.size).toBe(2);
 
       await core.collect();
 
-      // Schedule was fetched (new CRC), so _executedCommands should be cleared
-      expect(core._executedCommands.size).toBe(0);
+      // A new schedule can still list a command that already ran
+      expect(core._executedCommands.size).toBe(2);
     });
 
-    it('should skip commands with missing code or date', () => {
+    it('should skip commands with missing code or date', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -1986,13 +1984,13 @@ describe('PlayerCore', () => {
         { code: 'restart', date: pastDate }  // Valid — should execute
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith({ code: 'restart', date: pastDate });
     });
 
-    it('should skip commands with invalid date format', () => {
+    it('should skip commands with invalid date format', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -2000,12 +1998,12 @@ describe('PlayerCore', () => {
         { code: 'reboot', date: 'not-a-date' }
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).not.toHaveBeenCalled();
     });
 
-    it('should handle multiple commands in one pass', () => {
+    it('should handle multiple commands in one pass', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
@@ -2018,27 +2016,27 @@ describe('PlayerCore', () => {
         { code: 'shutdown', date: futureDate }  // Future — should not execute
       ]);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).toHaveBeenCalledTimes(2);
       expect(spy).toHaveBeenCalledWith({ code: 'reboot', date: pastDate1 });
       expect(spy).toHaveBeenCalledWith({ code: 'restart', date: pastDate2 });
     });
 
-    it('should do nothing when schedule has no getCommands method', () => {
+    it('should do nothing when schedule has no getCommands method', async () => {
       delete mockSchedule.getCommands;
 
       // Should not throw
-      expect(() => core._processScheduledCommands()).not.toThrow();
+      await expect(core._processScheduledCommands()).resolves.toBeUndefined();
     });
 
-    it('should do nothing when no commands are scheduled', () => {
+    it('should do nothing when no commands are scheduled', async () => {
       const spy = createSpy();
       core.on('scheduled-command', spy);
 
       mockSchedule.getCommands = vi.fn(() => []);
 
-      core._processScheduledCommands();
+      await core._processScheduledCommands();
 
       expect(spy).not.toHaveBeenCalled();
     });
