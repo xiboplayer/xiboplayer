@@ -2060,6 +2060,11 @@ describe('PlayerCore', () => {
   });
 
   describe('Scheduled Commands', () => {
+    beforeEach(() => {
+      // Ignore commands saved by earlier tests (restarts: scheduled-commands.test.js)
+      core._executedCommandsLoaded = true;
+    });
+
     it('should initialize _executedCommands as empty Set', () => {
       expect(core._executedCommands).toBeInstanceOf(Set);
       expect(core._executedCommands.size).toBe(0);
