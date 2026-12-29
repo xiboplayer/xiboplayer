@@ -29,7 +29,7 @@ import { isLocalPlayerRequest, requireLocalPlayer } from './local-access.js';
 
 // Routes that read or change the player itself: only its own page and the launcher.
 const CONTROL_ROUTES = [
-  '/config', '/quit', '/shell-command', '/auth-token', '/system/advertise-sync',
+  '/config', '/quit', '/heartbeat', '/shell-command', '/auth-token', '/system/advertise-sync',
   '/store/delete', '/store/mark-complete', '/store/unmark-complete',
 ];
 
@@ -385,6 +385,11 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     res.json({ ok: true });
     setTimeout(() => process.exit(0), 100);
   });
+
+  // ─── Page heartbeat ──────────────────────────────────────────────
+  // Sent by the player page every 30 s. The Chromium launcher watches for it
+  // on the HTTP server; nothing is logged, on purpose.
+  app.post('/heartbeat', (_req, res) => res.status(204).end());
 
   // ─── Shell Command Execution (#202) ─────────────────────────────
   // Execute native shell commands from CMS (widget/display commands).

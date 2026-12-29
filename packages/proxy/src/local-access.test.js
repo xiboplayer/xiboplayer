@@ -9,6 +9,7 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { WebSocket } from 'ws';
+import { registerLogSink } from '@xiboplayer/utils';
 import { createProxyApp } from './proxy.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp } from './discovery.js';
@@ -99,6 +100,17 @@ describe('the player page', () => {
   });
 });
 
+describe('the page heartbeat', () => {
+  it('answers 204 and leaves no trace in the log', async () => {
+    const lines = [];
+    registerLogSink((entry) => lines.push(entry));
+    const res = await send('POST', '/heartbeat', { headers: own() });
+    expect(res.status).toBe(204);
+    expect(res.text).toBe('');
+    expect(lines).toEqual([]);
+  });
+});
+
 describe('any other caller', () => {
   const foreign = [
     ['another site', { Origin: 'https://other.example' }],
@@ -117,7 +129,7 @@ describe('any other caller', () => {
   it.each(foreign)('%s cannot use the control routes', async (_who, headers) => {
     const before = fs.readFileSync(configFile, 'utf8');
     const body = { cmsUrl: 'https://other.example' };
-    for (const url of ['/config', '/quit', '/shell-command', '/auth-token', '/system/advertise-sync',
+    for (const url of ['/config', '/quit', '/heartbeat', '/shell-command', '/auth-token', '/system/advertise-sync',
       '/store/delete', '/store/mark-complete', '/store/unmark-complete']) {
       const res = await send('POST', url, { headers, body });
       expect(res.status, url).toBe(403);

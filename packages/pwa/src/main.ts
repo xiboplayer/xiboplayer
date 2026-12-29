@@ -14,6 +14,7 @@ import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
+import { startHeartbeat } from './heartbeat.js';
 import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { SetupOverlay } from './setup-overlay.js';
@@ -3145,6 +3146,7 @@ class PwaPlayer {
 }
 
 function startPlayer() {
+  startHeartbeat();
   const player = new PwaPlayer();
   player.init().catch(error => {
     log.error('Failed to initialize:', error);
