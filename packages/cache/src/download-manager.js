@@ -618,6 +618,7 @@ export class DownloadQueue {
     this.concurrency = options.concurrency || DEFAULT_CONCURRENCY;
     this.chunkSize = options.chunkSize || DEFAULT_CHUNK_SIZE;
     this.maxChunksPerFile = options.chunksPerFile || DEFAULT_MAX_CHUNKS_PER_FILE;
+    this.maxFiles = null; // Files downloaded at the same time, null = only limited by concurrency
     this.calculateMD5 = options.calculateMD5;
     this.onProgress = options.onProgress;
     this.getAuthHeaders = options.getAuthHeaders || null; // () => { Authorization: 'Bearer ...' }
@@ -883,11 +884,26 @@ export class DownloadQueue {
   }
 
   /**
-   * Per-file concurrency check. Priority sorting decides order,
+   * Limit how many files are downloaded at the same time. Large files keep
+   * their parallel chunks, and urgent chunks do not wait.
+   * @param {number|null} maxFiles - null for no limit
+   */
+  setMaxFiles(maxFiles) {
+    if (maxFiles === this.maxFiles) return;
+    this.maxFiles = maxFiles;
+    log.info(`[DownloadQueue] Files at the same time: ${maxFiles ?? 'no limit'}`);
+    this.processQueue();
+  }
+
+  /**
+   * Per-file and number-of-files check. Priority sorting decides order,
    * this just prevents one file from hogging all connections.
    */
   _canStartTask(task) {
-    return task._parentFile._runningCount < this.maxChunksPerFile;
+    const file = task._parentFile;
+    if (file._runningCount >= this.maxChunksPerFile) return false;
+    if (!this.maxFiles || file._runningCount > 0 || task._priority >= PRIORITY.urgent) return true;
+    return new Set(this._activeTasks.map(t => t._parentFile)).size < this.maxFiles;
   }
 
   _startTask(task) {
@@ -999,6 +1015,10 @@ export class DownloadManager {
 
   getProgress() {
     return this.queue.getProgress();
+  }
+
+  setMaxFiles(maxFiles) {
+    this.queue.setMaxFiles(maxFiles);
   }
 
   prioritizeLayoutFiles(fileIds, priority) {

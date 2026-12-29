@@ -763,6 +763,7 @@ class PwaPlayer {
         if (settings?.logLevel) {
           this.logReporter?.setLevel(settings.logLevel);
         }
+        downloadManager.setMaxFiles(settings.maxConcurrentDownloads);
         if (changes.length > 0) {
           log.info('Settings updated from CMS:', changes.join(', '));
         }

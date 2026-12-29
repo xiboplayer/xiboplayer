@@ -16,6 +16,7 @@ export interface DisplaySettingsData {
   xmrCmsKey: string | null;
   preventSleep: boolean;
   screenshotInterval: number;
+  maxConcurrentDownloads: number | null;
 }
 
 export class DisplaySettings {

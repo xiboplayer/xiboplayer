@@ -86,6 +86,9 @@ export class DisplaySettings extends EventEmitter {
       downloadStartWindow: null,
       downloadEndWindow: null,
 
+      // Files downloaded at the same time, null = the CMS does not say
+      maxConcurrentDownloads: null,
+
       // License
       licenceCode: null,
 
@@ -141,6 +144,7 @@ export class DisplaySettings extends EventEmitter {
     // Download windows
     this.settings.downloadStartWindow = settings.downloadStartWindow || settings.DownloadStartWindow || this.settings.downloadStartWindow;
     this.settings.downloadEndWindow = settings.downloadEndWindow || settings.DownloadEndWindow || this.settings.downloadEndWindow;
+    this.settings.maxConcurrentDownloads = this.parseMaxDownloads(settings.maxConcurrentDownloads ?? settings.MaxConcurrentDownloads);
 
     // License
     this.settings.licenceCode = settings.licenceCode || settings.LicenceCode || this.settings.licenceCode;
@@ -204,6 +208,16 @@ export class DisplaySettings extends EventEmitter {
 
     const seconds = parseInt(settings.screenshotInterval || settings.ScreenshotInterval || this.settings.screenshotInterval, 10);
     return Number.isNaN(seconds) ? 0 : seconds;
+  }
+
+  /**
+   * Parse the number of files to download at the same time.
+   * @param {*} value - Raw value from CMS
+   * @returns {number|null} At least 1, or null if the CMS does not set it
+   */
+  parseMaxDownloads(value) {
+    const files = this.parseInteger(value, null);
+    return files === null ? null : Math.max(1, files);
   }
 
   /**

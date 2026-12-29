@@ -96,6 +96,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `screenshotInterval` | number | 120 | Seconds between screenshots |
 | `downloadStartWindow` | string | null | Download window start (HH:MM) |
 | `downloadEndWindow` | string | null | Download window end (HH:MM) |
+| `maxConcurrentDownloads` | number | null | Files downloaded at the same time (null: the player decides) |
 
 ## API Reference
 

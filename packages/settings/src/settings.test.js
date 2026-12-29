@@ -588,3 +588,34 @@ describe('DisplaySettings player area', () => {
     expect(new DisplaySettings().settings.sizeX).toBe(1920);
   });
 });
+
+describe('DisplaySettings CMS profile', () => {
+  let settings;
+
+  beforeEach(() => {
+    settings = new DisplaySettings();
+  });
+
+  describe('concurrent downloads', () => {
+    it('leaves the choice to the player when the CMS sends nothing', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBeNull();
+      settings.applySettings({ maxConcurrentDownloads: '' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBeNull();
+    });
+
+    it('takes the number, also with the capital letter of Windows profiles', () => {
+      settings.applySettings({ maxConcurrentDownloads: '2' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(2);
+      settings.applySettings({ MaxConcurrentDownloads: '4' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(4);
+    });
+
+    it('never goes below one', () => {
+      settings.applySettings({ maxConcurrentDownloads: '0' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(1);
+      settings.applySettings({ maxConcurrentDownloads: '-3' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(1);
+    });
+  });
+});

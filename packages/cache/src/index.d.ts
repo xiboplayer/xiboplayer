@@ -142,6 +142,7 @@ export class DownloadManager {
   enqueue(fileInfo: any): any;
   getTask(key: string): any;
   getProgress(): Record<string, any>;
+  setMaxFiles(maxFiles: number | null): void;
   prioritizeLayoutFiles(mediaIds: string[]): void;
   createTaskBuilder(): LayoutTaskBuilder;
   enqueueOrderedTasks(tasks: any[]): void;
