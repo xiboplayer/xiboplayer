@@ -60,6 +60,17 @@ function parseLayoutTags(parentEl) {
 }
 
 /**
+ * Files that must be cached before a layout plays. The CMS names the element
+ * <dependents> here, and <dependants> for the global list.
+ *
+ * @param {Element} layoutEl - Layout or default element
+ * @returns {string[]}
+ */
+function parseDependants(layoutEl) {
+  return Array.from(layoutEl.querySelectorAll('dependents > file, dependants > file'), el => el.textContent);
+}
+
+/**
  * Parse Schedule XML response into a normalized schedule object.
  *
  * @param {string} xml - Raw XML string from CMS schedule endpoint
@@ -100,9 +111,9 @@ export function parseScheduleResponse(xml) {
   if (defaultEl) {
     schedule.default = defaultEl.getAttribute('file');
     // Parse dependants — files that must be cached before this layout plays
-    const defaultDeps = defaultEl.querySelectorAll('dependants > file');
+    const defaultDeps = parseDependants(defaultEl);
     if (defaultDeps.length > 0) {
-      schedule.defaultDependants = [...defaultDeps].map(el => el.textContent);
+      schedule.defaultDependants = defaultDeps;
     }
   }
 
@@ -130,7 +141,7 @@ export function parseScheduleResponse(xml) {
     // Parse layouts within this campaign
     for (const layoutEl of campaignEl.querySelectorAll('layout')) {
       const fileId = layoutEl.getAttribute('file');
-      const depEls = layoutEl.querySelectorAll('dependants > file');
+      const dependants = parseDependants(layoutEl);
       campaign.layouts.push({
         id: String(fileId), // Normalized string ID for consistent type usage
         file: fileId,
@@ -149,7 +160,7 @@ export function parseScheduleResponse(xml) {
         cyclePlayback: layoutEl.getAttribute('cyclePlayback') === '1',
         groupKey: layoutEl.getAttribute('groupKey') || null,
         playCount: parseInt(layoutEl.getAttribute('playCount') || '0'),
-        dependants: depEls.length > 0 ? [...depEls].map(el => el.textContent) : [],
+        dependants,
         criteria: parseCriteria(layoutEl),
         tags: parseLayoutTags(layoutEl) // #236 sync bridge (currently no-op upstream; forks may emit)
       });
@@ -161,7 +172,7 @@ export function parseScheduleResponse(xml) {
   // Parse standalone layouts (not in campaigns)
   for (const layoutEl of doc.querySelectorAll('schedule > layout')) {
     const fileId = layoutEl.getAttribute('file');
-    const depEls = layoutEl.querySelectorAll('dependants > file');
+    const dependants = parseDependants(layoutEl);
     schedule.layouts.push({
       id: String(fileId), // Normalized string ID for consistent type usage
       file: fileId,
@@ -183,7 +194,7 @@ export function parseScheduleResponse(xml) {
       recurrenceDetail: parseInt(layoutEl.getAttribute('recurrenceDetail') || '0') || null,
       recurrenceRepeatsOn: layoutEl.getAttribute('recurrenceRepeatsOn') || null,
       recurrenceRange: layoutEl.getAttribute('recurrenceRange') || null,
-      dependants: depEls.length > 0 ? [...depEls].map(el => el.textContent) : [],
+      dependants,
       criteria: parseCriteria(layoutEl),
       tags: parseLayoutTags(layoutEl) // #236 sync bridge (currently no-op upstream; forks may emit)
     });
