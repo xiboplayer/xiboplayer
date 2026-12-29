@@ -51,7 +51,7 @@ function buildCall(cms, file, offset, size) {
 }
 
 /** Fetch one piece. `onData` reports progress: a piece can take a while on a slow link. */
-async function fetchPiece(cms, file, offset, size, { headers, signal, onData }) {
+async function fetchPiece(cms, file, offset, size, { fetch, headers, signal, onData }) {
   const { url, body } = buildCall(cms, file, offset, size);
   const response = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'text/xml; charset=utf-8' }, body, signal });
   const parts = [];
@@ -86,7 +86,7 @@ async function fetchPieceRetrying(cms, file, offset, size, options) {
  * @param {{ cmsUrl: string, cmsKey: string }} cms
  * @param {ReturnType<typeof parseGetFileHeader>} file
  * @param {{ start: number, end: number }|null} range
- * @param {{ headers: object, signal: AbortSignal, onData: () => void, contentType: string }} options
+ * @param {{ fetch: typeof fetch, headers: object, signal: AbortSignal, onData: () => void, contentType: string }} options
  * @returns {Promise<Response>} 206 for a range, else 200
  */
 export async function fetchXmdsFile(cms, file, range, options) {

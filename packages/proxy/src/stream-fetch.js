@@ -66,9 +66,10 @@ const clients = {
  * GET a stream address, following redirects.
  * @param {string} address
  * @param {Record<string, string>} headers
+ * @param {ReturnType<typeof import('./upstream-proxy.js').createOutgoing>} outgoing
  * @returns {Promise<{ response: http.IncomingMessage, url: URL }>}
  */
-export function openStream(address, headers, redirects = MAX_REDIRECTS) {
+export function openStream(address, headers, outgoing, redirects = MAX_REDIRECTS) {
   return new Promise((resolve, reject) => {
     const url = new URL(address);
     const client = clients[url.protocol];
@@ -76,20 +77,30 @@ export function openStream(address, headers, redirects = MAX_REDIRECTS) {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (!client || (net.isIP(host) && isForbiddenAddress(host))) throw forbiddenError(url.host);
 
-    const req = client.request(url, { agent: client.agent, lookup: checkedLookup, headers: { ...headers, 'Accept-Encoding': 'identity' } });
-    req.setTimeout(IDLE_MS, () => req.destroy(new Error('No data from the stream server')));
-    req.on('error', reject);
-    req.on('response', (response) => {
+    const follow = (response) => {
       const { location } = response.headers;
       if (![301, 302, 303, 307, 308].includes(response.statusCode) || !location) return resolve({ response, url });
       response.resume();
       if (redirects === 0) return reject(new Error('Too many redirects'));
       try {
-        resolve(openStream(new URL(location, url).href, headers, redirects - 1));
+        resolve(openStream(new URL(location, url).href, headers, outgoing, redirects - 1));
       } catch (err) {
         reject(err);
       }
-    });
+    };
+
+    // The upstream proxy looks the name up, and cannot reach this machine as itself
+    if (outgoing.usesProxy(url)) {
+      outgoing.request(url, { headers: { ...headers, 'Accept-Encoding': 'identity' } })
+        .then(({ statusCode, headers: received, body }) => follow(Object.assign(body, { statusCode, headers: received })))
+        .catch(reject);
+      return;
+    }
+
+    const req = client.request(url, { agent: client.agent, lookup: checkedLookup, headers: { ...headers, 'Accept-Encoding': 'identity' } });
+    req.setTimeout(IDLE_MS, () => req.destroy(new Error('No data from the stream server')));
+    req.on('error', reject);
+    req.on('response', follow);
     req.end();
   });
 }

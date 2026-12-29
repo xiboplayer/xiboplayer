@@ -28,6 +28,7 @@ import { getHardwareConfig } from './hardware.js';
 import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
+import { createOutgoing } from './upstream-proxy.js';
 import { fetchXmdsFile, parseGetFileHeader } from './xmds-file.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
@@ -268,6 +269,16 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // Register cross-process log sink (e.g. Electron main → renderer DevTools)
   if (onLog) registerLogSink(onLog);
 
+  // Every request to the CMS, to devices and for streams goes out through this
+  let outgoing;
+  try {
+    outgoing = createOutgoing(stored?.config?.httpProxy);
+    if (outgoing.proxy) logProxy.info(`Using the HTTP proxy ${outgoing.proxy}`);
+  } catch (err) {
+    logProxy.error(`httpProxy in config.json is ignored: ${err.message}`);
+    outgoing = createOutgoing();
+  }
+
   // Before CORS, so that a refused caller gets no cross-origin permission either
   app.use(requireLocalPlayer);
 
@@ -411,7 +422,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       headers[FORWARDED_HEADER] = '1';
       if (req.headers['soapaction']) headers['SOAPAction'] = req.headers['soapaction'];
 
-      const response = await fetch(xmdsUrl, {
+      const response = await outgoing.fetch(xmdsUrl, {
         method: req.method,
         headers,
         body: req.method !== 'GET' && req.body ? req.body : undefined,
@@ -521,7 +532,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     headers.set(FORWARDED_HEADER, '1');
     const label = `${method} ${url.origin}`; // the rest can hold keys
     try {
-      const response = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(HTTP_COMMAND_TIMEOUT_MS) });
+      const response = await outgoing.fetch(url, { method, headers, body, signal: AbortSignal.timeout(HTTP_COMMAND_TIMEOUT_MS) });
       const start = await readStart(response, HTTP_COMMAND_ANSWER_LIMIT);
       logServer.info(`HTTP command: ${label} → ${response.status}`);
       res.json({ status: response.status, ...start });
@@ -783,8 +794,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           signal: idle.signal,
           onData: idle.touch,
           contentType: typeByName(res, storeKey),
+          fetch: outgoing.fetch,
         })
-        : await fetch(fullUrl, { headers, signal: idle.signal });
+        : await outgoing.fetch(fullUrl, { headers, signal: idle.signal });
       idle.stop();
 
       if (!response.ok && response.status !== 206) {
@@ -1144,7 +1156,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     try {
       const headers = { 'User-Agent': req.headers['user-agent'] || 'XiboPlayer/1.0', [FORWARDED_HEADER]: '1' };
       if (req.headers.range) headers.Range = req.headers.range;
-      const { response, url: finalUrl } = await openStream(url, headers);
+      const { response, url: finalUrl } = await openStream(url, headers, outgoing);
       if (response.statusCode !== 200 && response.statusCode !== 206) {
         response.destroy();
         logStream.warn(`${response.statusCode} ${url}`);
@@ -1215,7 +1227,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       delete fetchOptions.headers['content-length'];
 
       fetchOptions.signal = AbortSignal.timeout(30000);
-      const response = await fetch(targetUrl, fetchOptions);
+      const response = await outgoing.fetch(targetUrl, fetchOptions);
       logApi.info(`${req.method} ${logPath} ← ${response.status} (${Date.now() - t0}ms)`);
 
       // Forward response headers. fetch() has already unpacked the body, so the
