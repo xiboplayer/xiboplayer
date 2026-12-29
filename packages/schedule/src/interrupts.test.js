@@ -481,4 +481,31 @@ describe('InterruptScheduler', () => {
       expect(scheduler.getCommittedDuration('unknown')).toBe(0);
     });
   });
+
+  describe('Layouts without a usable duration', () => {
+    // The CMS sends duration 0 for a layout whose duration it does not know
+    const sum = (loop) => loop.reduce((total, l) => total + (l.duration > 0 ? l.duration : 60), 0);
+
+    it.each([0, undefined, NaN, -5])('should count %s as a minute', (duration) => {
+      const scheduler = new InterruptScheduler();
+      const normal = { id: '1', file: '1', duration };
+      const interrupt = { id: '2', file: '2', duration, shareOfVoice: 10 };
+
+      const loop = scheduler.processInterrupts([normal], [interrupt]);
+      expect(loop.filter(l => l === interrupt)).toHaveLength(6);
+      expect(loop.filter(l => l === normal)).toHaveLength(54);
+
+      expect(scheduler.processInterrupts([], [interrupt])).toHaveLength(60);
+      expect(sum(scheduler.processInterrupts([{ ...normal, duration: 10 }], [interrupt]))).toBe(3600);
+    });
+
+    it('should bound the loop for tiny durations', () => {
+      const scheduler = new InterruptScheduler();
+      const loop = scheduler.processInterrupts(
+        [{ id: '1', file: '1', duration: 0.0001 }],
+        [{ id: '2', file: '2', duration: 0.0001, shareOfVoice: 50 }]
+      );
+      expect(loop.length).toBeLessThanOrEqual(3600);
+    });
+  });
 });

@@ -20,6 +20,15 @@ import { createLogger } from '@xiboplayer/utils';
 const logger = createLogger('schedule:interrupts');
 
 /**
+ * Seconds a play of this layout counts for. The CMS sends 0 for an unknown
+ * duration: count a minute, like the rest of the schedule. Never less than a
+ * second, so that filling an hour always ends.
+ */
+function playSeconds(layout) {
+  return layout.duration > 0 ? Math.max(layout.duration, 1) : 60;
+}
+
+/**
  * Interrupt Scheduler
  * Handles shareOfVoice layouts that must play for a percentage of each hour
  */
@@ -152,8 +161,8 @@ export class InterruptScheduler {
       // If this interrupt is not satisfied, add it to the loop
       if (!this.isInterruptDurationSatisfied(currentInterrupt)) {
         const layoutId = currentInterrupt.id || currentInterrupt.file;
-        this.addCommittedDuration(layoutId, currentInterrupt.duration);
-        interruptSecondsInHour += currentInterrupt.duration;
+        this.addCommittedDuration(layoutId, playSeconds(currentInterrupt));
+        interruptSecondsInHour += playSeconds(currentInterrupt);
         resolvedInterruptLayouts.push(currentInterrupt);
       }
 
@@ -200,7 +209,7 @@ export class InterruptScheduler {
 
       const layout = layouts[index];
       resolved.push(layout);
-      remainingSeconds -= layout.duration;
+      remainingSeconds -= playSeconds(layout);
       index++;
     }
 
@@ -248,14 +257,14 @@ export class InterruptScheduler {
           normalIndex = 0;
         }
         loop.push(normalLayouts[normalIndex]);
-        totalSecondsAllocated += normalLayouts[normalIndex].duration;
+        totalSecondsAllocated += playSeconds(normalLayouts[normalIndex]);
         normalIndex++;
       }
 
       // Pick from interrupt list (only if we haven't picked them all yet)
       if (i % interruptPick === 0 && interruptIndex < interruptLayouts.length) {
         loop.push(interruptLayouts[interruptIndex]);
-        totalSecondsAllocated += interruptLayouts[interruptIndex].duration;
+        totalSecondsAllocated += playSeconds(interruptLayouts[interruptIndex]);
         interruptIndex++;
       }
     }
@@ -266,7 +275,7 @@ export class InterruptScheduler {
         normalIndex = 0;
       }
       loop.push(normalLayouts[normalIndex]);
-      totalSecondsAllocated += normalLayouts[normalIndex].duration;
+      totalSecondsAllocated += playSeconds(normalLayouts[normalIndex]);
       normalIndex++;
     }
 
