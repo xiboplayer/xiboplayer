@@ -237,6 +237,24 @@ describe('RendererLite - Overlay Rendering', () => {
       expect(played).toHaveBeenCalledWith(400);
       vi.useRealTimers();
     });
+
+    it('should play again until it is stopped, one start and end per play', async () => {
+      vi.useFakeTimers();
+      const events = [];
+      renderer.on('overlayStart', (id, layout) => events.push(`start ${id} ${layout.duration}`));
+      renderer.on('overlayEnd', (id) => events.push(`end ${id}`));
+
+      await renderer.renderOverlay(overlayXLF.replace('<layout ', '<layout duration="60" '), 400);
+      vi.advanceTimersByTime(120000);
+      expect(events).toEqual(['start 400 60', 'end 400', 'start 400 60', 'end 400', 'start 400 60']);
+
+      // Stopped by a listener when a play ends: it does not start again
+      renderer.on('overlayPlayed', (id) => renderer.stopOverlay(id));
+      vi.advanceTimersByTime(180000);
+      expect(events.filter(e => e.startsWith('start'))).toHaveLength(3);
+      expect(renderer.getActiveOverlays()).toEqual([]);
+      vi.useRealTimers();
+    });
   });
 
   describe('Multiple overlays', () => {

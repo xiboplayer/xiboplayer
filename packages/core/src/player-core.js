@@ -84,6 +84,7 @@ const OFFLINE_STORE = 'cache';
 const MAX_COMMAND_DELAY_MS = 5 * 60 * 1000;
 // How long to remember executed commands (the CMS lists past ones for about an hour)
 const EXECUTED_COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const OVERLAY_CHECK_MS = 10 * 1000;
 // Wait between collections while the CMS has not given an interval yet
 const FIRST_COLLECTION_RETRY_MS = 60 * 1000;
 // Longest wait for the next command, so a corrected clock is noticed
@@ -165,6 +166,8 @@ export class PlayerCore extends EventEmitter {
     // Layout override state (for changeLayout/overlayLayout via XMR → revertToSchedule)
     this._layoutOverride = null; // { layoutId, type: 'change'|'overlay' }
     this._autoRevertTimer = null;
+    this._lastOverlays = '[]'; // scheduled overlays last announced, as JSON
+    this._overlayTimer = null;
     this._lastRequiredFiles = []; // Track files for MediaInventory
 
     // Scheduled commands tracking (avoid re-executing same command).
@@ -466,7 +469,33 @@ export class PlayerCore extends EventEmitter {
       this.emit(E.NO_LAYOUTS_SCHEDULED);
     }
 
+    this.checkOverlays();
     this.logUpcomingTimeline();
+  }
+
+  /**
+   * Announce the scheduled overlays when they change. They can start and end at
+   * any moment, so while the schedule has any this runs every few seconds.
+   */
+  checkOverlays() {
+    const overlays = (this.schedule.getCurrentOverlays?.() || []).map(o => ({
+      layoutId: parseLayoutFile(o.file),
+      priority: o.priority || 0,
+      scheduleId: parseInt(o.scheduleid, 10) || 0,
+    }));
+    const key = JSON.stringify(overlays);
+    if (key !== this._lastOverlays) {
+      this._lastOverlays = key;
+      log.info('Scheduled overlays:', overlays.map(o => o.layoutId));
+      this.emit(E.OVERLAYS_SCHEDULED, overlays);
+    }
+
+    if (this.schedule.schedule?.overlays?.length > 0) {
+      this._overlayTimer ??= setInterval(() => this.checkOverlays(), OVERLAY_CHECK_MS);
+    } else {
+      clearInterval(this._overlayTimer);
+      this._overlayTimer = null;
+    }
   }
 
   /**
@@ -2067,6 +2096,7 @@ export class PlayerCore extends EventEmitter {
     }
 
     clearTimeout(this._firstCollectionTimer);
+    clearInterval(this._overlayTimer);
     clearTimeout(this._autoRevertTimer);
     clearTimeout(this._commandTimer);
     this._commandTimer = null;

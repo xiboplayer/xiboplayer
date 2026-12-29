@@ -6,6 +6,7 @@
 
 import { createLogger } from '@xiboplayer/utils';
 import { evaluateCriteria } from './criteria.js';
+import { OverlayScheduler } from './overlays.js';
 import { buildScheduleQueue, canSimulatedPlay, parseLayoutFile } from './timeline.js';
 
 const log = createLogger('Schedule');
@@ -17,6 +18,8 @@ export class ScheduleManager {
     this.interruptScheduler = options.interruptScheduler || null; // Optional interrupt scheduler
     this.displayProperties = options.displayProperties || {}; // CMS display custom properties
     this.weatherData = {}; // Weather data from GetWeather XMDS call
+    this._overlays = new OverlayScheduler();
+    this._overlays.setScheduleManager(this);
     this._criteriaValues = new Map(); // metric → { value, expires }, pushed by the CMS
     this.playerLocation = null; // { latitude, longitude } from Geolocation API
     this._layoutMetadata = new Map(); // layoutFile → { syncEvent, shareOfVoice, ... }
@@ -32,6 +35,7 @@ export class ScheduleManager {
    */
   setSchedule(schedule) {
     this.schedule = schedule;
+    this._overlays.setOverlays(schedule?.overlays);
     this._invalidateQueue();
   }
 
@@ -222,6 +226,17 @@ export class ScheduleManager {
    */
   getCurrentLayouts() {
     return this._getLayoutsAt(new Date());
+  }
+
+  /**
+   * Get the overlays to show now, on top of the layouts. As with layouts, those
+   * with the highest priority, once the ones that cannot play now are left out.
+   * @returns {Array} Overlay objects of the schedule
+   */
+  getCurrentOverlays() {
+    const overlays = this._overlays.getCurrentOverlays()
+      .filter(o => this.canPlayLayout(String(parseLayoutFile(o.file)), o.maxPlaysPerHour));
+    return overlays.filter(o => (o.priority || 0) === (overlays[0].priority || 0)); // sorted by priority
   }
 
   /**

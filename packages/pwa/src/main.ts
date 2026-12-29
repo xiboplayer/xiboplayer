@@ -69,6 +69,7 @@ class PwaPlayer {
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
   private overlays!: OverlayManager;
+  private _overlayScheduleIds = new Map<number, number>(); // Scheduled overlay layout → its event
   private _pendingOverlays = new Set<number>(); // Overlay layouts that wait for their files
   private preparingLayoutId: number | null = null; // Guard against concurrent prepareLayout calls
   private _pendingRetryLayoutId: number | null = null; // Queued retry when check-pending-layout arrives during preparation
@@ -749,7 +750,30 @@ class PwaPlayer {
       await this.overlays.push(layoutId);
     });
 
-    this.renderer.on('overlayPlayed', (layoutId: number) => this.core.overlayPlayed(layoutId));
+    // Overlays scheduled in the CMS
+    this.core.on(E.OVERLAYS_SCHEDULED, async (overlays: Array<{ layoutId: number; priority: number; scheduleId: number }>) => {
+      this._overlayScheduleIds = new Map(overlays.map(o => [o.layoutId, o.scheduleId]));
+      await this.overlays.setScheduled(overlays);
+    });
+
+    this.renderer.on('overlayPlayed', (layoutId: number) => {
+      this.core.overlayPlayed(layoutId);
+      if (this._overlayScheduleIds.has(layoutId)) {
+        scheduleManager.recordPlay(String(layoutId)); // for its plays per hour
+        this.core.checkOverlays();
+      }
+    });
+
+    // Proof of play
+    this.renderer.on('overlayStart', (layoutId: number, layout: any) => {
+      if (layout?.enableStat === false) return;
+      this.statsCollector?.startLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
+        .catch((err: any) => log.error('Failed to start overlay stat:', err));
+    });
+    this.renderer.on('overlayEnd', (layoutId: number) => {
+      this.statsCollector?.endLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
+        .catch((err: any) => log.error('Failed to end overlay stat:', err));
+    });
 
     // Revert to schedule (undo XMR layout override)
     this.core.on(E.REVERT_TO_SCHEDULE, () => {

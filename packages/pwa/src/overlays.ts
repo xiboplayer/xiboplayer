@@ -19,6 +19,7 @@ interface OverlayRenderer {
 
 export class OverlayManager {
   private pushed: number | null = null;
+  private scheduled = new Map<number, number>(); // layout → priority
   private running: Promise<void> | null = null;
   private again = false;
 
@@ -33,6 +34,12 @@ export class OverlayManager {
     private load: (layoutId: number) => Promise<string | null>,
     private onError: (layoutId: number, error: any) => void,
   ) {}
+
+  /** Show these overlays, instead of the earlier scheduled ones */
+  setScheduled(overlays: Array<{ layoutId: number; priority: number }>): Promise<void> {
+    this.scheduled = new Map(overlays.map(o => [o.layoutId, o.priority]));
+    return this.update();
+  }
 
   /** Show the overlay pushed over XMR, from its start, instead of an earlier one */
   push(layoutId: number): Promise<void> {
@@ -63,7 +70,7 @@ export class OverlayManager {
 
   /** Wanted overlays: layout → priority */
   private wanted(): Map<number, number> {
-    const wanted = new Map<number, number>();
+    const wanted = new Map(this.scheduled);
     if (this.pushed !== null) wanted.set(this.pushed, PUSHED_PRIORITY);
     return wanted;
   }

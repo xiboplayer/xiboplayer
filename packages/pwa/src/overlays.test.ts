@@ -90,6 +90,29 @@ describe('OverlayManager', () => {
     expect([...shown.keys()]).toEqual([5]);
   });
 
+  it('shows the scheduled overlays, and a pushed one above them', async () => {
+    await manager.setScheduled([{ layoutId: 1, priority: 2 }, { layoutId: 2, priority: 0 }]);
+    expect([...shown]).toEqual([[1, 2], [2, 0]]);
+
+    await manager.push(5);
+    expect(shown.get(5)).toBeGreaterThan(2);
+    await manager.setScheduled([{ layoutId: 2, priority: 0 }]);
+    expect([...shown.keys()]).toEqual([2, 5]);
+
+    manager.clearPushed();
+    expect([...shown.keys()]).toEqual([2]);
+    await manager.setScheduled([]);
+    expect(shown.size).toBe(0);
+  });
+
+  it('goes on with a scheduled overlay that was also pushed', async () => {
+    await manager.setScheduled([{ layoutId: 1, priority: 0 }]);
+    await manager.push(1);
+    manager.clearPushed();
+    await manager.update();
+    expect([...shown.keys()]).toEqual([1]);
+  });
+
   it('does not miss a change that comes as it finishes', async () => {
     const pushing = manager.push(5);
     for (let id = 6; id < 40; id++) {

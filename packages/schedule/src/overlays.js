@@ -86,7 +86,9 @@ export class OverlayScheduler {
       }
 
       // Check criteria conditions
-      if (overlay.criteria && overlay.criteria.length > 0) {
+      if (this.scheduleManager?.matchesCriteria) {
+        if (!this.scheduleManager.matchesCriteria(overlay, now)) continue;
+      } else if (overlay.criteria && overlay.criteria.length > 0) {
         if (!evaluateCriteria(overlay.criteria, { now, displayProperties: this.displayProperties })) {
           logger.debug(`Overlay ${overlay.file} filtered by criteria`);
           continue;
@@ -104,7 +106,7 @@ export class OverlayScheduler {
     });
 
     if (activeOverlays.length > 0) {
-      logger.info(`Active overlays: ${activeOverlays.length}`);
+      logger.debug(`Active overlays: ${activeOverlays.length}`);
     }
 
     return activeOverlays;

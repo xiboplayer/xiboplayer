@@ -4283,18 +4283,19 @@ export class RendererLite {
         this.startOverlayRegion(layoutId, regionId);
       }
 
-      // Set overlay timer based on duration
-      if (layout.duration > 0) {
-        const durationMs = layout.duration * 1000;
-        const overlayState = this.activeOverlays.get(layoutId);
-        if (overlayState) {
-          overlayState.timer = setTimeout(() => {
-            this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
-            this.emit('overlayEnd', layoutId);
-            this.emit('overlayPlayed', layoutId); // unlike overlayEnd, not sent by stopOverlay()
-          }, durationMs);
-        }
-      }
+      // Its regions go on until it is stopped: report each play of its duration
+      const overlayState = this.activeOverlays.get(layoutId);
+      const startPlay = () => {
+        overlayState.timer = setTimeout(() => {
+          this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
+          this.emit('overlayEnd', layoutId);
+          this.emit('overlayPlayed', layoutId); // unlike overlayEnd, not sent by stopOverlay()
+          if (this.activeOverlays.get(layoutId) !== overlayState) return; // stopped by a listener
+          this.emit('overlayStart', layoutId, layout);
+          startPlay();
+        }, layout.duration * 1000);
+      };
+      if (overlayState && layout.duration > 0) startPlay();
 
       this.log.info(`Overlay ${layoutId} started`);
 

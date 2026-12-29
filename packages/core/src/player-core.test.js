@@ -2340,6 +2340,48 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('Scheduled overlays', () => {
+    let current;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      current = [];
+      mockSchedule.getCurrentOverlays = () => current;
+      mockSchedule.schedule = { default: '999', overlays: [{ file: '5' }] };
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('should be announced when they start and end, also between collections', async () => {
+      const spy = createSpy();
+      core.on('overlays-scheduled', spy);
+      await core.collect();
+      expect(spy).not.toHaveBeenCalled();
+
+      current = [{ file: '5', priority: 2, scheduleid: '50' }];
+      vi.advanceTimersByTime(10_000);
+      expect(spy).toHaveBeenLastCalledWith([{ layoutId: 5, priority: 2, scheduleId: 50 }]);
+      vi.advanceTimersByTime(60_000);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      current = [];
+      vi.advanceTimersByTime(10_000);
+      expect(spy).toHaveBeenLastCalledWith([]);
+    });
+
+    it('should end when they are removed from the schedule', () => {
+      const spy = createSpy();
+      current = [{ file: '5', priority: 0, scheduleid: '50' }];
+      core.on('overlays-scheduled', spy);
+      core.checkSchedule();
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      current = [];
+      mockSchedule.schedule = { default: '999', overlays: [] };
+      core.checkSchedule();
+      expect(spy).toHaveBeenLastCalledWith([]);
+      expect(core._overlayTimer).toBeNull();
+    });
+  });
+
   describe('setClient', () => {
     it('should use the new client for everything, starting from scratch', async () => {
       const register = { settings: {}, checkRf: 'same', checkSchedule: 'same' };

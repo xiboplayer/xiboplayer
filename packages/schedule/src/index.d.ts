@@ -11,6 +11,7 @@ export class ScheduleManager {
   setDisplayProperties(settings: any): void;
   recordPlay(layoutId: string | number): void;
   isSyncEvent(layoutFile: string): boolean;
+  getCurrentOverlays(): any[];
   getScheduleId(layoutId: string | number): number;
   getCommands?(): any[];
   setCriteriaValues(updates: Array<{ metric: string; value: string; ttl: number }>): void;
