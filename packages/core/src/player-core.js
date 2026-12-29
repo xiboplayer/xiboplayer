@@ -1721,6 +1721,7 @@ export class PlayerCore extends EventEmitter {
    */
   async _fetchWeatherData() {
     if (!this.xmds?.getWeather || !this.schedule?.setWeatherData) return;
+    if (this.xmds.schemaVersion < 7) return; // GetWeather was added in XMDS v7
 
     try {
       const weatherJson = await this.xmds.getWeather();

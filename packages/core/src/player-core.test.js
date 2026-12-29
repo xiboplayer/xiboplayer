@@ -2080,6 +2080,25 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('Weather', () => {
+    beforeEach(() => {
+      mockXmds.getWeather = vi.fn(() => Promise.resolve('{"temperature":20}'));
+      mockSchedule.setWeatherData = vi.fn();
+    });
+
+    it('should not call GetWeather over XMDS v5, which does not have it', async () => {
+      mockXmds.schemaVersion = 5;
+      await core.collect();
+      expect(mockXmds.getWeather).not.toHaveBeenCalled();
+    });
+
+    it('should call GetWeather from version 7 on', async () => {
+      mockXmds.schemaVersion = 7;
+      await core.collect();
+      expect(mockSchedule.setWeatherData).toHaveBeenCalledWith({ temperature: 20 });
+    });
+  });
+
   describe('Layout Blacklisting', () => {
     it('should not blacklist after fewer than threshold failures', () => {
       core.reportLayoutFailure(100, 'render error');
