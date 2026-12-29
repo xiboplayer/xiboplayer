@@ -2304,6 +2304,42 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('First start of a display', () => {
+    it('should try again when the CMS refuses it, until it is approved', async () => {
+      vi.useFakeTimers();
+      const approved = mockXmds.registerDisplay;
+      mockXmds.registerDisplay = vi.fn(async () => ({ code: 'WAITING', message: 'Awaiting approval', settings: null }));
+      mockXmds.requiredFiles.mockRejectedValueOnce(new Error('SOAP Fault: This Display is not authorised.'));
+      const complete = createSpy();
+      core.on('collection-complete', complete);
+
+      await expect(core.collect()).rejects.toThrow('not authorised');
+      expect(core.collectionInterval).toBeNull();
+
+      mockXmds.registerDisplay = approved;
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      expect(approved).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(core.isInOfflineMode()).toBe(false);
+      expect(core._currentCollectInterval).toBe(300); // back to the interval of the CMS
+      vi.useRealTimers();
+    });
+
+    it('should not replace the saved settings when the CMS refuses it', async () => {
+      const saved = { settings: { collectInterval: '300' } };
+      core._offlineCache = { schedule: { default: '0' }, settings: saved, requiredFiles: null };
+      mockXmds.registerDisplay = vi.fn(async () => ({ code: 'WAITING', settings: null }));
+      mockXmds.requiredFiles.mockRejectedValue(new Error('SOAP Fault: This Display is not authorised.'));
+
+      await core.collect();
+
+      expect(core._offlineCache.settings).toBe(saved);
+      expect(core.isInOfflineMode()).toBe(true);
+      expect(core.collectionInterval).not.toBeNull();
+    });
+  });
+
   describe('setClient', () => {
     it('should use the new client for everything, starting from scratch', async () => {
       const register = { settings: {}, checkRf: 'same', checkSchedule: 'same' };

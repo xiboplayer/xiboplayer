@@ -713,7 +713,8 @@ class PwaPlayer {
         if (!this.setupOverlay) {
           this.setupOverlay = new SetupOverlay();
         }
-        this.setupOverlay.show();
+        // Once per rejection: collections go on, and it may have been closed by hand
+        if (!this._displayRejected) this.setupOverlay.show();
         this._displayRejected = true;
         return;
       }

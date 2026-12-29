@@ -84,6 +84,8 @@ const OFFLINE_STORE = 'cache';
 const MAX_COMMAND_DELAY_MS = 5 * 60 * 1000;
 // How long to remember executed commands (the CMS lists past ones for about an hour)
 const EXECUTED_COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+// Wait between collections while the CMS has not given an interval yet
+const FIRST_COLLECTION_RETRY_MS = 60 * 1000;
 // Longest wait for the next command, so a corrected clock is noticed
 const MAX_COMMAND_WAIT_MS = 60 * 60 * 1000;
 
@@ -145,6 +147,7 @@ export class PlayerCore extends EventEmitter {
     this.currentLayoutId = null;
     this.collecting = false;
     this.collectionInterval = null;
+    this._firstCollectionTimer = null;
     this.pendingLayouts = new Map(); // layoutId -> required media IDs
     this._layoutMediaStatus = new Map(); // layoutFile → { ready: boolean, missing: string[] }
     this.offlineMode = false; // Track whether we're currently in offline mode
@@ -670,15 +673,28 @@ export class PlayerCore extends EventEmitter {
       throw error;
     } finally {
       this.collecting = false;
+      this._retryFirstCollection();
     }
+  }
+
+  /**
+   * The collection timer starts with the settings of the CMS. Until there are any,
+   * e.g. for a new display that waits for approval, try again every minute.
+   */
+  _retryFirstCollection() {
+    clearTimeout(this._firstCollectionTimer);
+    if (this.collectionInterval) return;
+    this._firstCollectionTimer = setTimeout(() => {
+      this.collect().catch(() => {}); // reported by collect()
+    }, FIRST_COLLECTION_RETRY_MS);
   }
 
   /**
    * Process registration result — offline exit, settings, sync config, tags, commands.
    */
   _processRegistration(regResult) {
-    // Cache settings for offline use
-    this._offlineSave('settings', regResult);
+    // Cache settings for offline use (a refused display gets none: keep the last ones)
+    if (regResult.settings) this._offlineSave('settings', regResult);
 
     // Exit offline mode if we were in it
     if (this.offlineMode) {
@@ -2050,6 +2066,7 @@ export class PlayerCore extends EventEmitter {
       this._timelineRecalcTimer = null;
     }
 
+    clearTimeout(this._firstCollectionTimer);
     clearTimeout(this._autoRevertTimer);
     clearTimeout(this._commandTimer);
     this._commandTimer = null;
