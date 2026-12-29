@@ -4291,6 +4291,7 @@ export class RendererLite {
           overlayState.timer = setTimeout(() => {
             this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
             this.emit('overlayEnd', layoutId);
+            this.emit('overlayPlayed', layoutId); // unlike overlayEnd, not sent by stopOverlay()
           }, durationMs);
         }
       }

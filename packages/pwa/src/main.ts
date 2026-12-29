@@ -744,7 +744,7 @@ class PwaPlayer {
       await this.showPushedOverlay();
     });
 
-    this.renderer.on('overlayEnd', (layoutId: number) => this.core.overlayPlayed(layoutId));
+    this.renderer.on('overlayPlayed', (layoutId: number) => this.core.overlayPlayed(layoutId));
 
     // Revert to schedule (undo XMR layout override)
     this.core.on(E.REVERT_TO_SCHEDULE, () => {

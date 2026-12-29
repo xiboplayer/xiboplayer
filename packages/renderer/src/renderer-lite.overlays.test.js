@@ -220,6 +220,23 @@ describe('RendererLite - Overlay Rendering', () => {
 
       vi.useRealTimers();
     });
+
+    it('should report a complete play, but not an overlay that is taken away', async () => {
+      vi.useFakeTimers();
+      const played = vi.fn();
+      renderer.on('overlayPlayed', played);
+      const xlf = overlayXLF.replace('<layout ', '<layout duration="60" ');
+
+      await renderer.renderOverlay(xlf, 400);
+      renderer.stopOverlay(400);
+      expect(played).not.toHaveBeenCalled();
+
+      await renderer.renderOverlay(xlf, 400);
+      vi.advanceTimersByTime(60000);
+      expect(played).toHaveBeenCalledTimes(1);
+      expect(played).toHaveBeenCalledWith(400);
+      vi.useRealTimers();
+    });
   });
 
   describe('Multiple overlays', () => {
