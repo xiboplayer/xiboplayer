@@ -205,6 +205,14 @@ describe('ContentStore', () => {
       expect(fs.readFileSync(store.getPath(key), 'utf8')).toBe('y');
     });
 
+    it('is not taken when the directory cannot be created', async () => {
+      const mkdir = vi.spyOn(fs, 'mkdirSync').mockImplementation(() => { throw new Error('no space left on device'); });
+      expect(() => store.createTempWrite(key, null)).toThrow('no space');
+      mkdir.mockRestore();
+      expect(store.isWriteLocked(key)).toBe(false);
+      store.createTempWrite(key, null).abort();
+    });
+
     it('belongs to one writer: a late abort does not disturb the next one', async () => {
       const first = store.createTempWrite(key, null);
       await write(first, 'x');

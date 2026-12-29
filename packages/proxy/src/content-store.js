@@ -328,10 +328,9 @@ export class ContentStore {
     if (this._writeLocks.has(finalPath)) {
       return null;
     }
-    this._writeLocks.add(finalPath);
-
     const tmpPath = finalPath + '.tmp';
     fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+    this._writeLocks.add(finalPath); // last: an error above must not leave it locked
     const writeStream = fs.createWriteStream(tmpPath);
     // Prevent unhandled error crashes (caller attaches its own error handler)
     writeStream.on('error', () => {});
