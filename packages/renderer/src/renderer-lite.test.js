@@ -2544,6 +2544,20 @@ describe('RendererLite', () => {
       expect(layout.actions[0].layoutCode).toBe('promo-1');
     });
 
+    it('should drop the touch action of a layout when it ends', async () => {
+      const fired = [];
+      renderer.on('action-trigger', (data) => fired.push(data.layoutCode));
+      const region = '<region id="r1" width="100" height="100" top="0" left="0"/>';
+      await renderer.renderLayout(
+        `<layout><action actionType="navLayout" triggerType="touch" layoutCode="promo"/>${region}</layout>`, 1);
+      container.click();
+      expect(fired).toEqual(['promo']);
+
+      await renderer.renderLayout(`<layout>${region}</layout>`, 2);
+      container.click();
+      expect(fired).toEqual(['promo']);
+    });
+
     it('should return empty actions array when no layout-level actions', () => {
       const xlf = `
         <layout width="1920" height="1080" duration="60">

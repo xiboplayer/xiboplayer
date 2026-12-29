@@ -1409,6 +1409,7 @@ export class RendererLite {
 
   /** Remove all action listeners (touch + keyboard) */
   removeActionListeners() {
+    this._cleanElementActionHandlers(this.container); // layout-level actions
     for (const [, region] of this.regions) {
       this._cleanElementActionHandlers(region.element);
       for (const [, widgetEl] of region.widgetElements) {
