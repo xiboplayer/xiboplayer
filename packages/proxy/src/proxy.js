@@ -60,6 +60,13 @@ function createIdleAbort(firstMs, idleMs, clientIsBusy) {
   return { signal: controller.signal, touch: () => arm(idleMs), stop: () => clearTimeout(timer) };
 }
 
+/** End an answer that cannot be completed, so that the client does not take it for a whole one. */
+function failTransfer(res, message) {
+  if (res.headersSent) return res.destroy();
+  for (const name of res.getHeaderNames()) res.removeHeader(name);
+  res.status(502).json({ error: message });
+}
+
 /** Origin of an http(s) address, or null. */
 function httpOrigin(url) {
   try {
@@ -712,8 +719,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           fetchStream.pipe(res);
           fetchStream.on('error', (err) => {
             logFile.error('Stream error:', err.message);
-            if (!res.headersSent) res.status(500).json({ error: 'Stream error' });
-            else res.end();
+            failTransfer(res, 'Stream error');
           });
         } else {
           const { writeStream, commit, abort } = writeHandle;
@@ -727,9 +733,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           const hash = chunkIndex === undefined && !meta.md5 ? createHash('md5') : null;
 
           writeStream.on('error', (err) => {
-            if (!aborted) logStore.error('Write stream error:', err.message);
+            if (aborted) return;
+            logStore.error('Write stream error:', err.message);
             aborted = true;
+            fetchStream.destroy();
             abort();
+            failTransfer(res, 'Cannot store the file');
           });
 
           req.on('close', () => {
@@ -760,7 +769,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
                 commit(meta);
                 logStore.info(`Stored${chunkIndex !== undefined ? ` chunk ${chunkIndex}` : ''}: ${storeKey} (${bytesWritten} bytes)`);
               } catch (err) {
-                logStore.error('Commit error (non-fatal):', err.message);
+                logStore.error('Commit error:', err.message);
+                return failTransfer(res, 'Cannot store the file');
               }
               res.end(lastPiece ?? undefined);
               logFile.info(`${response.status} (${bytesWritten} bytes)`);
@@ -771,8 +781,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
             logFile.error('Stream error:', err.message);
             writeStream.destroy();
             abort();
-            if (!res.headersSent) res.status(500).json({ error: 'Stream error' });
-            else res.end();
+            failTransfer(res, 'Stream error');
           });
         }
       } else {
@@ -780,8 +789,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         fetchStream.pipe(res);
         fetchStream.on('error', (err) => {
           logFile.error('Stream error:', err.message);
-          if (!res.headersSent) res.status(500).json({ error: 'Stream error' });
-          else res.end();
+          failTransfer(res, 'Stream error');
         });
         logFile.info(`${response.status} streaming (no store)`);
       }

@@ -6,10 +6,13 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawn } from 'child_process';
 import fs from 'fs';
+import { randomBytes } from 'crypto';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { Writable } from 'stream';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { ContentStore } from './content-store.js';
 import { createProxyApp } from './proxy.js';
 
@@ -92,5 +95,51 @@ describe('an API answer that breaks off', () => {
     } finally {
       child.kill();
     }
+  });
+});
+
+describe('a transfer that cannot be completed', () => {
+  /** Without a length, only the way the connection ends tells that something is missing. */
+  const breakOff = (_req, res) => {
+    const packed = zlib.gzipSync(randomBytes(200_000));
+    res.writeHead(200, { 'Content-Encoding': 'gzip' });
+    for (let i = 0; i < 4; i++) setTimeout(() => res.write(packed.subarray(i * 30_000, (i + 1) * 30_000)), i * 20);
+    setTimeout(() => res.destroy(), 120);
+  };
+
+  it('is not passed off as complete', async () => {
+    answer = breakOff;
+    await expectFailure();
+    expect(store.has(KEY).exists).toBe(false);
+  });
+
+  it('is not passed off as complete to a second reader either', async () => {
+    answer = breakOff;
+    await Promise.all([expectFailure(), expectFailure()]);
+  });
+
+  it('is not passed off as complete without a store', async () => {
+    answer = breakOff;
+    server.close();
+    server = http.createServer(createProxyApp({ pwaPath: dir, pwaConfig: { cmsUrl: `http://localhost:${cms.address().port}` } }));
+    base = await listen(server);
+    await expectFailure();
+  });
+
+  it('ends at once when the disk is full', async () => {
+    answer = (_req, res) => res.end('x'.repeat(100_000));
+    vi.spyOn(fs, 'createWriteStream').mockImplementation(() => new Writable({
+      write(_piece, _encoding, done) { done(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })); },
+    }));
+    await expectFailure();
+    vi.restoreAllMocks();
+    expect((await get()).body).toHaveLength(100_000);
+    expect(store.has(KEY).exists).toBe(true);
+  });
+
+  it('fails when the file cannot be put in place', async () => {
+    answer = (_req, res) => res.end('x');
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('I/O error'), { code: 'EIO' }); });
+    await expectFailure();
   });
 });
