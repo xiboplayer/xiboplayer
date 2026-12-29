@@ -145,6 +145,13 @@ describe('RendererLite - Overlay Rendering', () => {
       expect(container.querySelector('#overlay_200')).not.toBeNull();
     });
 
+    it('should let touches around its regions reach the layout underneath', async () => {
+      await renderer.renderOverlay(overlayXLF, 200, 10);
+
+      expect(container.querySelector('#overlay_200').style.pointerEvents).toBe('none');
+      expect(container.querySelector('#overlay_200_region_overlay-1').style.pointerEvents).toBe('auto');
+    });
+
     it('should set correct z-index based on priority', async () => {
       await renderer.renderOverlay(overlayXLF, 200, 15);
 

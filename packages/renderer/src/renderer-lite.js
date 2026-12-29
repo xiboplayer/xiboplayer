@@ -4224,7 +4224,7 @@ export class RendererLite {
       overlayDiv.style.width = '100%';
       overlayDiv.style.height = '100%';
       overlayDiv.style.zIndex = String(1000 + priority); // Higher priority = higher z-index
-      overlayDiv.style.pointerEvents = 'auto'; // Enable clicks on overlay
+      overlayDiv.style.pointerEvents = 'none'; // Only its regions take touches
       // No background: the layout underneath stays visible around the regions
 
       // Calculate scale for overlay layout
@@ -4241,6 +4241,7 @@ export class RendererLite {
             className: 'renderer-lite-region overlay-region',
           }
         );
+        region.element.style.pointerEvents = 'auto';
         overlayRegions.set(regionConfig.id, region);
       }
 
