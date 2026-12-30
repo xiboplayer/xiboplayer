@@ -320,6 +320,7 @@ export class RendererLite {
     this.layoutEndEmitted = false; // Prevents double layoutEnd on stop after timer
     this._deferredTimerLayoutId = null; // Set when timer is deferred for dynamic layouts
     this._deferredTimerFallback = null; // Safety timeout: starts layout timer if metadata never arrives
+    this._timerWait = null; // Set while the layout timer waits for the first widgets
     this._paused = false;
     this._layoutTimerStartedAt = null;  // Date.now() when layout timer started
     this._layoutTimerDurationMs = null; // Total layout duration in ms
@@ -2176,6 +2177,7 @@ export class RendererLite {
    * @param {Object} layout - Layout config with .duration
    */
   async startLayoutTimerWhenReady(layoutId, layout) {
+    this._timerWait = null; // an earlier wait may no longer start its timer
     if (!layout || layout.duration <= 0) return;
 
     // Collect readiness promises for each region's first (current) widget
@@ -2191,7 +2193,15 @@ export class RendererLite {
 
     if (readyPromises.length > 0) {
       this.log.info(`Waiting for ${readyPromises.length} widget(s) to be ready before starting layout timer...`);
+      const wait = { layoutId };
+      this._timerWait = wait;
       await Promise.all(readyPromises);
+      // The layout was stopped, swapped or started again while we were waiting
+      if (this._timerWait !== wait) {
+        this.log.info(`Layout ${layoutId} no longer waits for its widgets — skipping timer`);
+        return;
+      }
+      this._timerWait = null;
       this.log.info(`All widgets ready — starting layout timer`);
     }
 
@@ -4311,12 +4321,13 @@ export class RendererLite {
   }
 
   /**
-   * Check if the layout timer is active (running or deferred waiting for metadata).
+   * Check if the layout timer is active: running, waiting for the first
+   * widgets (at most ten seconds each) or deferred waiting for metadata.
    * Used to detect stalled layouts that need timer restart.
    * @returns {boolean}
    */
   hasActiveLayoutTimer() {
-    return this.layoutTimer !== null || this._deferredTimerLayoutId !== null;
+    return this.layoutTimer !== null || this._timerWait !== null || this._deferredTimerLayoutId !== null;
   }
 
   /**
@@ -4342,9 +4353,11 @@ export class RendererLite {
   }
 
   /**
-   * Clear all layout-level timers (layout duration, preload, preload retry).
+   * Clear all layout-level timers (layout duration, preload, preload retry)
+   * and the wait for the first widgets.
    */
   _clearLayoutTimers() {
+    this._timerWait = null;
     if (this.layoutTimer) {
       clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
