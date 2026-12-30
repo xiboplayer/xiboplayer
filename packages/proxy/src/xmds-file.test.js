@@ -87,8 +87,14 @@ describe('files over SOAP', () => {
     expect(calls[0]).toMatchObject({ method: 'GetFile', type: 'media', id: '42' });
 
     calls = [];
-    expect(await stored(file)).toEqual({ status: 200, type: 'video/mp4', body: files['media/42'] });
+    const { status, type, body } = await stored(file);
+    expect({ status, type, same: body.equals(files['media/42']) }).toEqual({ status: 200, type: 'video/mp4', same: true });
     expect(calls).toEqual([]);
+  });
+
+  it('are never written outside the store', async () => {
+    const res = await realFetch(`${base}/store/x/%2e%2e%2f%2e%2e%2f%2e%2e%2fout`, { method: 'PUT', body: 'x' });
+    expect(res.status).toBe(400);
   });
 
   it('work for layouts, which come whole, and for dependencies', async () => {
