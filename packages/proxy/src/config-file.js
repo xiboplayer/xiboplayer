@@ -64,8 +64,18 @@ export function writeConfigFile(filePath, config) {
   const text = JSON.stringify(config, null, 2);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   // One after the other, so that one of the two is always complete
-  writeAtomic(filePath, text);
-  writeAtomic(backupPath(filePath), text);
+  for (const target of [filePath, backupPath(filePath)]) {
+    if (!holds(target, text)) writeAtomic(target, text);
+  }
+}
+
+/** The page saves its sync settings at every collection, mostly unchanged: spare the disk. */
+function holds(filePath, text) {
+  try {
+    return fs.readFileSync(filePath, 'utf8') === text;
+  } catch (_) {
+    return false;
+  }
 }
 
 /**
@@ -115,8 +125,7 @@ export function loadConfigFile(filePath) {
 function keepCopy(filePath, text) {
   const copy = backupPath(filePath);
   try {
-    if (fs.existsSync(copy) && fs.readFileSync(copy, 'utf8') === text) return;
-    writeAtomic(copy, text);
+    if (!holds(copy, text)) writeAtomic(copy, text);
   } catch (err) {
     log.warn(`Could not keep a copy of ${filePath}: ${err.message}`);
   }

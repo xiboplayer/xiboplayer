@@ -26,7 +26,7 @@ export function commandLabel(cmd) {
 }
 
 /** Undo one level of XML escaping. */
-function unescapeXml(text) {
+export function unescapeXml(text) {
   const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
   return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (_all, dec, hex, name) =>
     (name ? named[name.toLowerCase()] : String.fromCodePoint(parseInt(dec || hex, dec ? 10 : 16))));

@@ -1692,6 +1692,7 @@ class PwaPlayer {
       try {
         const headers: Record<string, string> = {};
         if (xlfFile.cmsDownloadUrl) headers['X-Cms-Download-Url'] = xlfFile.cmsDownloadUrl;
+        if (xlfFile.cmsGetFile) headers['X-Cms-Get-File'] = xlfFile.cmsGetFile;
         if (xlfFile.md5) headers['X-Store-MD5'] = xlfFile.md5;
         const resp = await fetch(xlfFile.path, Object.keys(headers).length ? { headers } : undefined);
         if (resp.ok) {

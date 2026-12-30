@@ -30,6 +30,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { createLogger } from '@xiboplayer/utils';
 
 const log = createLogger('ContentStore');
@@ -211,6 +212,20 @@ export class ContentStore {
   }
 
   /**
+   * MD5 of all chunks of a file together
+   * @param {string} key
+   * @returns {Promise<string>}
+   */
+  async hashChunks(key) {
+    const { numChunks } = this._readMeta(this._chunkMetaPath(key)) || {};
+    const hash = createHash('md5');
+    for (let i = 0; i < numChunks; i++) {
+      for await (const piece of fs.createReadStream(this._chunkPath(key, i))) hash.update(piece);
+    }
+    return hash.digest('hex');
+  }
+
+  /**
    * Read metadata for a file
    * @param {string} key
    * @returns {object|null}
@@ -328,10 +343,9 @@ export class ContentStore {
     if (this._writeLocks.has(finalPath)) {
       return null;
     }
-    this._writeLocks.add(finalPath);
-
     const tmpPath = finalPath + '.tmp';
     fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+    this._writeLocks.add(finalPath); // last: an error above must not leave it locked
     const writeStream = fs.createWriteStream(tmpPath);
     // Prevent unhandled error crashes (caller attaches its own error handler)
     writeStream.on('error', () => {});

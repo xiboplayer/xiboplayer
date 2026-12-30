@@ -560,6 +560,7 @@ export const SHELL_ONLY_KEYS = new Set([
   'width',
   'height',
   'relaxSslCerts',
+  'httpProxy',
 ]);
 
 /**
