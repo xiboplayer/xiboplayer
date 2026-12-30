@@ -16,14 +16,20 @@
  * not say what the data denies. As long as no value is known, the items without
  * a data condition play; if there are none, one item stays on screen. The last
  * known value counts until a new one arrives.
+ *
+ * A shell command shows nothing, so it never stays in the place of an item: it
+ * has its turn only during its part, and only when its data is known to match.
  */
 import { parseDayPart, isInDayPart, minutesSinceDayPart, minutesOfDay } from './day-parts.js';
 
 const MINUTE = 60_000;
 
-/** @typedef {{xpDayPart?: string|null, xpMatch?: string|null, xpDatasource?: string|null, xpJsonpath?: string|null}} Item */
+/** @typedef {{type?: string, xpDayPart?: string|null, xpMatch?: string|null, xpDatasource?: string|null, xpJsonpath?: string|null}} Item */
 
 const sourceKey = ({ xpDatasource, xpJsonpath }) => `${xpDatasource || ''}\n${xpJsonpath || ''}`;
+
+/** @param {Item} item */
+export const isCommand = ({ type }) => type === 'shellcommand';
 
 export class PlayConditions {
   /**
@@ -83,7 +89,7 @@ export class PlayConditions {
    */
   fitting(items, current = 0) {
     const now = this._now();
-    const fit = this._select(items, current, (part) => isInDayPart(part, now));
+    const fit = this._select(items, current, (item) => isInDayPart(this._partOf(item), now));
     if (fit.size > 0) return fit;
     const parts = new Set(items.map((item) => this._partOf(item)).filter((part) => !part.always).map((part) => part.key));
     return parts.size > 1 ? this.lastToEnd(items, current) : fit;
@@ -93,13 +99,13 @@ export class PlayConditions {
   lastToEnd(items, current = 0) {
     const since = this.sinceEnd(items);
     const now = this._now();
-    return this._select(items, current, (part) => minutesSinceDayPart(part, now) === since);
+    return this._select(items, current, (item) => !isCommand(item) && minutesSinceDayPart(this._partOf(item), now) === since);
   }
 
   /** Minutes since the last part of the items ended. Only when none fits. */
   sinceEnd(items) {
     const now = this._now();
-    const possible = items.filter((item) => this._matches(item) !== false);
+    const possible = items.filter((item) => !isCommand(item) && this._matches(item) !== false);
     return Math.min(...possible.map((item) => minutesSinceDayPart(this._partOf(item), now)));
   }
 
@@ -132,13 +138,14 @@ export class PlayConditions {
     return minutesOfDay(new Date(), this._timeZone);
   }
 
-  /** The items whose part passes the test, as far as the data allows them */
+  /** The items that pass the test, as far as the data allows them */
   _select(items, current, test) {
     const allowed = [];
     const unknown = [];
     items.forEach((item, index) => {
       const matches = this._matches(item);
-      if (matches === false || !test(this._partOf(item))) return;
+      if (matches === false || !test(item)) return;
+      if (matches === undefined && isCommand(item)) return;
       (matches ? allowed : unknown).push(index);
     });
     if (allowed.length > 0 || unknown.length === 0) return new Set(allowed);

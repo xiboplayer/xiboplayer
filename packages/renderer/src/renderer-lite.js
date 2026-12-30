@@ -46,7 +46,7 @@ import { createLogger, isDebug, PLAYER_API } from '@xiboplayer/utils';
 import { parseLayoutDuration } from '@xiboplayer/schedule';
 import { asBool, ExprOutOfScope, evalExpr, XpStateStore, parseXpStateInit } from '@xiboplayer/expr';
 import { LayoutPool } from './layout-pool.js';
-import { PlayConditions } from './play-conditions.js';
+import { isCommand, PlayConditions } from './play-conditions.js';
 import { isPlayerCommand, parseStateCommand } from './state-commands.js';
 
 /** Whether a background colour shows nothing: black, almost black or transparent */
@@ -2788,7 +2788,8 @@ export class RendererLite {
     const regions = [...this.regions.values()].filter((r) => !r.isDrawer && r.widgets.length > 0);
     if (!regions.includes(region)) return false;
     if (!this.currentLayout?.background && isBlack(this.currentLayout?.bgcolor)) return true;
-    if (regions.some((r) => this._conditions.fitting(r.widgets).size > 0)) return false;
+    const showsAny = (r) => [...this._conditions.fitting(r.widgets)].some((index) => !isCommand(r.widgets[index]));
+    if (regions.some(showsAny)) return false;
     const since = regions.map((r) => this._conditions.sinceEnd(r.widgets));
     return this._conditions.sinceEnd(region.widgets) === Math.min(...since);
   }

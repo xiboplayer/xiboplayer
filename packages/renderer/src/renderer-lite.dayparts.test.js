@@ -72,6 +72,63 @@ describe('RendererLite — day parts', () => {
     return seen;
   }
 
+  describe('a shell command', () => {
+    const command = (id, options) => `
+      <media id="${id}" type="shellcommand" duration="10" useDuration="1"><options>${options}</options></media>`;
+    const other = '<media id="logo" type="image" duration="10" fileId="1"><options><uri>logo.png</uri></options></media>';
+
+    /** Which commands had their turn within a minute */
+    async function commands(items, bgcolor) {
+      const started = new Set();
+      renderer.on('widgetStart', ({ widgetId, type }) => type === 'shellcommand' && started.add(widgetId));
+      await renderer.renderLayout(`
+        <layout width="1920" height="1080" duration="86400" bgcolor="${bgcolor}">
+          <region id="commands" width="100" height="100" top="0" left="0">${items}</region>
+          <region id="other" width="100" height="100" top="0" left="0">${other}</region>
+        </layout>`, 1);
+      await wait(MINUTE);
+      return [...started];
+    }
+
+    beforeEach(() => clock('12:00:00'));
+
+    it('has its turn during its part', async () => {
+      expect(await commands(command('off', '<xpDayPart>11:00-13:00</xpDayPart>'), '#000000')).toEqual(['off']);
+    });
+
+    it('never has it outside its part, also when the region must not be empty', async () => {
+      expect(await commands(command('off', '<xpDayPart>22:00-01:00</xpDayPart>'), '#000000')).toEqual([]);
+    });
+
+    it('never has it between two parts', async () => {
+      const items = command('on', '<xpDayPart>06:00-07:00</xpDayPart>') + command('off', '<xpDayPart>22:00-01:00</xpDayPart>');
+      expect(await commands(items, '#112233')).toEqual([]);
+    });
+
+    it('leaves the turn to the item that ended last', async () => {
+      const items = command('off', '<xpDayPart>09:00-11:00</xpDayPart>') + other.replace('"logo"', '"coffee"')
+        .replace('</options>', '<xpDayPart>07:00-08:00</xpDayPart></options>');
+      expect(await commands(items, '#112233')).toEqual([]);
+      expect(onScreen('commands')).toEqual(['coffee']);
+    });
+
+    it('does not count as something on screen', async () => {
+      await renderer.renderLayout(`
+        <layout width="1920" height="1080" duration="86400" bgcolor="#112233">
+          <region id="commands" width="100" height="100" top="0" left="0">${command('on', '')}</region>
+          <region id="other" width="100" height="100" top="0" left="0">
+            ${other.replace('</options>', '<xpDayPart>07:00-08:00</xpDayPart></options>')}
+          </region>
+        </layout>`, 1);
+      expect(onScreen('other')).toEqual(['logo']);
+    });
+
+    it('never has it as long as its data is unknown', async () => {
+      const items = command('off', '<xpMatch>closed</xpMatch><xpDatasource>https://example.com/a</xpDatasource><xpJsonpath>$.state</xpJsonpath>');
+      expect(await commands(items, '#000000')).toEqual([]);
+    });
+  });
+
   describe('a region with several parts', () => {
     const menu = { menu: [['coffee', 'breakfast'], ['toast', 'breakfast'], ['paella', 'lunch'], ['wine', null]] };
 
