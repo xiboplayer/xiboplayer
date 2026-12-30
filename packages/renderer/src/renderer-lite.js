@@ -47,6 +47,7 @@ import { parseLayoutDuration } from '@xiboplayer/schedule';
 import { asBool, ExprOutOfScope, evalExpr, XpStateStore, parseXpStateInit } from '@xiboplayer/expr';
 import { LayoutPool } from './layout-pool.js';
 import { PlayConditions } from './play-conditions.js';
+import { isPlayerCommand, parseStateCommand } from './state-commands.js';
 
 /** Whether a background colour shows nothing: black, almost black or transparent */
 const isBlack = (color) => !color || /^(#0{3,8}|#(0[0-9a-f]){3}(ff)?|black|transparent)$/i.test(color.trim());
@@ -353,6 +354,7 @@ export class RendererLite {
     // at _showWidget time and hidden on a false result.
     this._stateStore = null;
     this._stateUnsubscribe = null;
+    this.setupXpStateDispatcher();
 
     // Which items may play now (day parts and data)
     this._conditions = new PlayConditions({ log: this.log, onCheck: () => this._recheckRegions() });
@@ -1232,10 +1234,6 @@ export class RendererLite {
     }
 
     this.setStateStore(store);
-    // TB3: wire action-trigger events to dispatch xp:setState/newState/delState
-    // commands against the store. This enables interactive kiosks (press 1 →
-    // set language, press 2 → toggle menu section, etc.).
-    this.setupXpStateDispatcher();
     this.log.info(
       `xp-state-init applied: widget=${init.widgetId} scope=${scope} keys=${Object.keys(initialState).length}`
     );
@@ -1405,46 +1403,30 @@ export class RendererLite {
   }
 
   /**
-   * TB3: dispatch xp:* state commands from action-trigger events.
-   * Called once during setup; listens for commandCode prefixed with
-   * xp:setState / xp:newState / xp:delState and routes to XpStateStore.
-   *
-   * commandCode format: "xp:setState:ref:valueExpr"
-   *   e.g. "xp:setState:kiosk/language:'en'"
+   * Change the state when a touch or a key asks for it (see state-commands.js).
+   * Called once, by the constructor: the store of each layout is looked up at
+   * the time of the action.
    */
   setupXpStateDispatcher() {
-    this.on('action-trigger', (event) => {
-      const store = this.getStateStore && this.getStateStore();
-      if (!store || !event.commandCode) return;
-      const code = event.commandCode;
-      if (code.startsWith('xp:setState:')) {
-        const rest = code.substring('xp:setState:'.length);
-        const colonIdx = rest.indexOf(':');
-        if (colonIdx > 0) {
-          const ref = rest.substring(0, colonIdx);
-          const value = rest.substring(colonIdx + 1);
-          store.set(ref, value);
-          this.log.info(`xp:setState ${ref} = ${value}`);
-        }
-      } else if (code.startsWith('xp:delState:')) {
-        const ref = code.substring('xp:delState:'.length);
-        if (ref) {
-          store.delete(ref);
-          this.log.info(`xp:delState ${ref}`);
-        }
-      }
-      // xp:newState is equivalent to setState (creates if missing)
-      else if (code.startsWith('xp:newState:')) {
-        const rest = code.substring('xp:newState:'.length);
-        const colonIdx = rest.indexOf(':');
-        if (colonIdx > 0) {
-          const ref = rest.substring(0, colonIdx);
-          const value = rest.substring(colonIdx + 1);
-          store.set(ref, value);
-          this.log.info(`xp:newState ${ref} = ${value}`);
-        }
-      }
+    this.on('action-trigger', ({ commandCode }) => {
+      if (isPlayerCommand(commandCode)) this._runStateCommand(commandCode);
     });
+  }
+
+  _runStateCommand(commandCode) {
+    const command = parseStateCommand(commandCode);
+    if (!command) {
+      this.log.warn(`Command not understood: ${commandCode}`);
+      return;
+    }
+    const store = this.getStateStore();
+    if (!store) {
+      this.log.warn(`No state to change in this layout: ${commandCode}`);
+      return;
+    }
+    if (command.isDelete) store.delete(command.name);
+    else store.set(command.name, command.value);
+    this.log.info(`State changed: ${commandCode}`);
   }
 
   /** Remove all action listeners (touch + keyboard) */

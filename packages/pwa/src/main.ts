@@ -7,7 +7,7 @@
  * Platform layer handles UI, DOM manipulation, and platform-specific features.
  */
 
-import { RendererLite } from '@xiboplayer/renderer';
+import { isPlayerCommand, RendererLite } from '@xiboplayer/renderer';
 import { StoreClient, DownloadManager, BARRIER } from '@xiboplayer/cache';
 import { PlayerCore, CORE_EVENTS as E } from '@xiboplayer/core';
 import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
@@ -2014,7 +2014,8 @@ class PwaPlayer {
           break;
 
         case 'command':
-          if (commandCode) {
+          // The renderer itself runs the commands for the player (xp:setState…)
+          if (commandCode && !isPlayerCommand(commandCode)) {
             this.core.executeCommand(commandCode);
           }
           break;

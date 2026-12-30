@@ -26,6 +26,9 @@ export class LayoutPool {
   clear(): void;
 }
 
+/** Is this a command for the player itself (xp:setState…), not one defined in the CMS? */
+export function isPlayerCommand(code: string | null | undefined): boolean;
+
 export class RendererLite {
   constructor(config: RendererConfig, container: HTMLElement, options?: RendererOptions);
 
