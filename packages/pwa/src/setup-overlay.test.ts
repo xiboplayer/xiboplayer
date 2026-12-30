@@ -22,7 +22,7 @@ vi.mock('@xiboplayer/utils', () => ({
   },
 }));
 
-import { SetupOverlay } from './setup-overlay.js';
+import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 
 // ── Helpers ─────────────────────────────────────────────────
 
@@ -31,6 +31,20 @@ function getBackdrop(): HTMLElement | null {
 }
 
 // ── Tests ───────────────────────────────────────────────────
+
+describe('isDisplayRejected', () => {
+  it('recognises the answers of both transports for a removed display', () => {
+    expect(isDisplayRejected(new Error('GET /displays failed: 403 Display not found'))).toBe(true);
+    expect(isDisplayRejected(new Error('403 Display not authorized'))).toBe(true);
+    expect(isDisplayRejected(new Error('SOAP Fault: This Display is not authorised.'))).toBe(true);
+  });
+
+  it('does not take other errors for it', () => {
+    expect(isDisplayRejected(new Error('SOAP Fault: Bandwidth Limit exceeded'))).toBe(false);
+    expect(isDisplayRejected(new Error('403 Forbidden'))).toBe(false);
+    expect(isDisplayRejected('Failed to fetch')).toBe(false);
+  });
+});
 
 describe('SetupOverlay', () => {
   afterEach(() => {

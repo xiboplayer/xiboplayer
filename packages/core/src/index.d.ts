@@ -31,7 +31,7 @@ export class PlayerCore {
   offlineMode: boolean;
   syncConfig: any;
   syncManager: any;
-  displayCommands: Record<string, string> | null;
+  displayCommands: Record<string, { commandCode: string; commandString: string; validationString?: string }> | null;
   dataConnectorManager: any;
 
   on(event: string, callback: (...args: any[]) => void): void;
@@ -40,6 +40,7 @@ export class PlayerCore {
   emit(event: string, ...args: any[]): void;
 
   collect(): Promise<void>;
+  setClient(xmds: any): void;
   collectNow(): Promise<void>;
   retryDownloads(): void;
   collectOffline(): void;
@@ -58,8 +59,12 @@ export class PlayerCore {
   setPendingLayout(layoutId: number, requiredMediaIds: string[]): void;
   isLayoutOverridden(): boolean;
   changeLayout(layoutId: number | string, options?: { duration?: number; changeMode?: string }): Promise<void>;
+  changeLayoutByCode(layoutCode: string): Promise<void>;
   overlayLayout(layoutId: number | string, options?: { duration?: number }): Promise<void>;
   revertToSchedule(): Promise<void>;
+  updateCriteria(updates: Array<{ metric: string; value: string; ttl: number }>): void;
+  overlayPlayed(layoutId: number): void;
+  checkOverlays(): void;
   requestLayoutChange(layoutId: number): Promise<void>;
 
   notifyMediaReady(fileId: number | string, fileType?: string): void;

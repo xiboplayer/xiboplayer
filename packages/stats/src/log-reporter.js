@@ -14,6 +14,7 @@ import {
   mapCmsLogLevel, LOG_LEVELS,
 } from '@xiboplayer/utils';
 import { formatDateTime, escapeXml } from './format-helpers.js';
+import { faultCode } from './fault-list.js';
 import { DEFAULT_MAX_LOGS, TRIM_EVERY_WRITES, submissionBatchSize } from './storage-limits.js';
 
 const log = createLogger('@xiboplayer/stats');
@@ -529,6 +530,9 @@ export class LogReporter {
  * ```
  *
  * @param {Array} logs - Array of log objects from getLogsForSubmission()
+ * @param {Object} [options]
+ * @param {boolean} [options.faultsAsEvents=true] - Write player faults as events, which the
+ *   CMS turns into alerts. Pass false if it also gets them from ReportFaults.
  * @returns {string} XML string for XMDS SubmitLog
  *
  * @example
@@ -536,7 +540,7 @@ export class LogReporter {
  * const xml = formatLogs(logs);
  * await xmds.submitLog(xml);
  */
-export function formatLogs(logs) {
+export function formatLogs(logs, { faultsAsEvents = true } = {}) {
   if (!logs || logs.length === 0) {
     return '<logs></logs>';
   }
@@ -545,8 +549,15 @@ export function formatLogs(logs) {
     // Format date as "YYYY-MM-DD HH:MM:SS"
     const date = formatDateTime(logEntry.timestamp);
 
-    // Spec categories: only "error" and "audit" are valid
-    const category = (logEntry.level === 'error' || logEntry.level === 'audit')
+    // A fault becomes an alert in the CMS: category "event" and these child elements.
+    // alertType "both" is an event that starts and ends at once.
+    const isEvent = faultsAsEvents && Boolean(logEntry.alertType);
+    const eventEls = isEvent
+      ? `\n    <eventType>${escapeXml(logEntry.alertType)}</eventType>\n    <alertType>both</alertType>\n    <refId>${faultCode(logEntry.eventType)}</refId>`
+      : '';
+
+    // Spec categories for the rest: only "error" and "audit" are valid
+    const category = isEvent ? 'event' : (logEntry.level === 'error' || logEntry.level === 'audit')
       ? logEntry.level : 'audit';
 
     // Build attributes on <log> element
@@ -555,21 +566,13 @@ export function formatLogs(logs) {
       `category="${escapeXml(category)}"`
     ];
 
-    // Fault alert fields (triggers CMS dashboard alerts)
-    if (logEntry.alertType) {
-      attrs.push(`alertType="${escapeXml(logEntry.alertType)}"`);
-    }
-    if (logEntry.eventType) {
-      attrs.push(`eventType="${escapeXml(logEntry.eventType)}"`);
-    }
-
     // Build child elements (spec format: thread, method, message, scheduleID)
     const thread = escapeXml(logEntry.thread || 'main');
     const method = escapeXml(logEntry.method || logEntry.category || 'PLAYER');
     const message = escapeXml(logEntry.message);
     const scheduleId = escapeXml(String(logEntry.scheduleId || '0'));
 
-    return `  <log ${attrs.join(' ')}>\n    <thread>${thread}</thread>\n    <method>${method}</method>\n    <message>${message}</message>\n    <scheduleID>${scheduleId}</scheduleID>\n  </log>`;
+    return `  <log ${attrs.join(' ')}>\n    <thread>${thread}</thread>\n    <method>${method}</method>\n    <message>${message}</message>\n    <scheduleID>${scheduleId}</scheduleID>${eventEls}\n  </log>`;
   });
 
   return `<logs>\n${logElements.join('\n')}\n</logs>`;

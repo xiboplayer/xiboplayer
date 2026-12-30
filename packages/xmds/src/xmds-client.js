@@ -97,14 +97,45 @@ export class XmdsClient {
         'Content-Type': 'text/xml; charset=utf-8'
       },
       body
-    }, this.retryOptions);
+    }, { ...this.retryOptions, isFinal: async (r) => await this._readFault(r) !== null });
 
     if (!response.ok) {
-      throw new Error(`XMDS ${method} failed: ${response.status} ${response.statusText}`);
+      const fault = await this._readFault(response);
+      throw new Error(fault !== null
+        ? `SOAP Fault: ${fault}`
+        : `XMDS ${method} failed: ${response.status} ${response.statusText}`);
     }
 
     const xml = await response.text();
     return this.parseResponse(xml, method);
+  }
+
+  /**
+   * Text of the SOAP fault in an error response, or null if it has none.
+   * PHP sends faults with HTTP 500: they are the CMS's answer, not an outage.
+   */
+  async _readFault(response) {
+    try {
+      const xml = await response.clone().text();
+      return this._findFault(new DOMParser().parseFromString(xml, 'text/xml'));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Text of the SOAP fault in a document, or null */
+  _findFault(doc) {
+    // Handle namespace prefix like soap:Fault
+    let fault = doc.querySelector('Fault');
+    if (!fault) {
+      fault = Array.from(doc.querySelectorAll('*')).find(
+        el => el.localName === 'Fault' || el.tagName.endsWith(':Fault')
+      );
+    }
+    if (!fault) return null;
+    return fault.querySelector('faultstring')?.textContent
+      || Array.from(fault.querySelectorAll('*')).find(el => el.localName === 'faultstring')?.textContent
+      || 'Unknown SOAP fault';
   }
 
   /**
@@ -114,18 +145,9 @@ export class XmdsClient {
     const parser = new DOMParser();
     const doc = parser.parseFromString(xml, 'text/xml');
 
-    // Check for SOAP fault (handle namespace prefix like soap:Fault)
-    let fault = doc.querySelector('Fault');
-    if (!fault) {
-      fault = Array.from(doc.querySelectorAll('*')).find(
-        el => el.localName === 'Fault' || el.tagName.endsWith(':Fault')
-      );
-    }
-    if (fault) {
-      const faultString = fault.querySelector('faultstring')?.textContent
-        || Array.from(fault.querySelectorAll('*')).find(el => el.localName === 'faultstring')?.textContent
-        || 'Unknown SOAP fault';
-      throw new Error(`SOAP Fault: ${faultString}`);
+    const fault = this._findFault(doc);
+    if (fault !== null) {
+      throw new Error(`SOAP Fault: ${fault}`);
     }
 
     // Extract response element (handle namespace prefixes like ns1:MethodResponse)
@@ -200,19 +222,27 @@ export class XmdsClient {
       const name = child.tagName.toLowerCase();
       if (name === 'file') continue;
       if (name === 'commands') {
-        // Parse <commands><command code="xyz" commandString="args"/></commands>
-        for (const cmdEl of child.querySelectorAll('command')) {
+        // The CMS names each element after the command code:
+        //   <commands><REBOOT><commandString/><validationString/></REBOOT></commands>
+        // Older form: <commands><command code="REBOOT" commandString="reboot"/></commands>
+        for (const cmdEl of child.children) {
+          const field = (name) => Array.from(cmdEl.children).find(el => el.tagName === name)?.textContent
+            ?? cmdEl.getAttribute(name) ?? '';
           commands.push({
-            commandCode: cmdEl.getAttribute('code') || cmdEl.getAttribute('commandCode') || '',
-            commandString: cmdEl.getAttribute('commandString') || ''
+            commandCode: cmdEl.getAttribute('code') || cmdEl.getAttribute('commandCode') || cmdEl.tagName,
+            commandString: field('commandString'),
+            validationString: field('validationString')
           });
         }
         continue;
       }
       if (name === 'tags') {
-        // Parse <tags><tag>value</tag>...</tags> into array
+        // Parse <tags><tag><tagName/><tagValue/></tag>...</tags> into 'name|value'
+        // (or 'name' without a value). Older form: <tag>text</tag>
         for (const tagEl of child.querySelectorAll('tag')) {
-          if (tagEl.textContent) tags.push(tagEl.textContent);
+          const parts = Array.from(tagEl.children, el => el.textContent).filter(Boolean);
+          const tag = parts.length > 0 ? parts.join('|') : tagEl.textContent;
+          if (tag) tags.push(tag);
         }
         continue;
       }
@@ -277,7 +307,8 @@ export class XmdsClient {
         code: fileEl.getAttribute('code'),
         layoutid: fileEl.getAttribute('layoutid'),
         regionid: fileEl.getAttribute('regionid'),
-        mediaid: fileEl.getAttribute('mediaid')
+        mediaid: fileEl.getAttribute('mediaid'),
+        updated: parseInt(fileEl.getAttribute('updated') || '0') // unix time of the widget data
       };
 
       // Rewrite XMDS download URLs to local proxy cache-through paths.

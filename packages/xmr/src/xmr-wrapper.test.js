@@ -308,6 +308,17 @@ describe('XmrWrapper', () => {
         expect(mockPlayer.collect).toHaveBeenCalled();
       });
 
+      it('should pass the values of criteriaUpdate to the player', async () => {
+        mockPlayer.updateCriteria = vi.fn();
+        const criteriaUpdates = [{ metric: 'emergency_alert_status', value: 'actual_alerts', ttl: 240 }];
+
+        xmrInstance.simulateCommand('criteriaUpdate', { action: 'criteriaUpdate', criteriaUpdates });
+        await vi.runAllTimersAsync();
+
+        expect(mockPlayer.updateCriteria).toHaveBeenCalledWith(criteriaUpdates);
+        expect(mockPlayer.collect).not.toHaveBeenCalled();
+      });
+
       it('should handle criteriaUpdate failure gracefully', async () => {
         mockPlayer.collect.mockRejectedValue(new Error('Collect failed'));
         const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

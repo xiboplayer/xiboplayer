@@ -13,11 +13,14 @@ import { PlayerCore, CORE_EVENTS as E } from '@xiboplayer/core';
 import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
+import { FaultList } from '@xiboplayer/stats';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { startHeartbeat } from './heartbeat.js';
 import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
-import { SetupOverlay } from './setup-overlay.js';
+import { OverlayManager } from './overlays.js';
+import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
+import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_DATE__: string;
@@ -58,11 +61,17 @@ class PwaPlayer {
   private downloadOverlay: DownloadOverlay | null = null;
   private timelineOverlay: TimelineOverlay | null = null;
   private setupOverlay: SetupOverlay | null = null;
+  private _displayRejected = false; // the CMS refused this display and the setup screen was opened
   private statsCollector: any = null;
   private logReporter: any = null;
+  private faults = new FaultList();
+  private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
   private displaySettings: any = null;
-  private currentScheduleId: number = -1; // Track scheduleId for stats
+  private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
+  private overlays!: OverlayManager;
+  private _overlayScheduleIds = new Map<number, number>(); // Scheduled overlay layout → its event
+  private _pendingOverlays = new Set<number>(); // Overlay layouts that wait for their files
   private preparingLayoutId: number | null = null; // Guard against concurrent prepareLayout calls
   private _pendingRetryLayoutId: number | null = null; // Queued retry when check-pending-layout arrives during preparation
   private _screenshotInterval: any = null;
@@ -78,6 +87,8 @@ class PwaPlayer {
   private _mediaStatusTimer: ReturnType<typeof setTimeout> | null = null; // Debounce timer for media status check
   private _pendingFollowerStats: any[] | null = null; // In-flight stats delegated to lead
   private _pendingFollowerLogs: any[] | null = null; // In-flight logs delegated to lead
+  private _delegatedAt = 0; // When stats or logs were last delegated
+  private _leadSubmits = true; // False once the lead left a delegation unanswered
   private _iframeObserver: MutationObserver | null = null; // Iframe key-forwarding observer
   private _swIcHandler: any = null; // SW Interactive Control message handler
   private _chunkConfig: any = null; // Device-adaptive chunk configuration
@@ -180,6 +191,11 @@ class PwaPlayer {
         }
       }
     );
+
+    this.overlays = new OverlayManager(this.renderer, (layoutId) => this.loadOverlay(layoutId), (layoutId, error) => {
+      log.error('Failed to show overlay layout:', layoutId, error);
+      this.reportFault('LAYOUT_LOAD_FAILED', `Failed to show overlay layout ${layoutId}: ${error?.message || error}`, { layoutId });
+    });
 
     // Create PlayerCore (with CMS-namespaced offline cache DB)
     this.core = new PlayerCore({
@@ -452,33 +468,13 @@ class PwaPlayer {
       if (protocol === 'xmds' && forceProtocol === undefined) {
         this.protocolDetector.startAutoReprobe(config, (newClient: any) => {
           this.xmds = newClient;
+          this.core?.setClient(newClient);
+          this.forwardAuthToken(newClient);
           log.info('[Protocol] Promoted from XMDS back to REST — live client swapped');
         });
       }
 
-      // Browser-mode: forward the REST client's JWT token to the
-      // Service Worker so its cache-through layer (RequestHandlerBrowser)
-      // can inject the `Authorization: Bearer <jwt>` header on CMS
-      // cache-miss fetches. No-op when the client doesn't expose a
-      // token (XMDS) or when no SW is controlling (Electron wrapper).
-      //
-      // Protocol contract lives in
-      //   packages/sw/src/request-handler-browser.js (see the
-      //   `AuthTokenMessage` typedef in the top-of-file JSDoc).
-      // Message shape: `{ type: 'AUTH_TOKEN', token: string }`.
-      if ((client as any).getToken && navigator.serviceWorker?.controller) {
-        const origAuth = (client as any)._authenticate?.bind(client);
-        if (origAuth) {
-          (client as any)._authenticate = async function(...args: any[]) {
-            const result = await origAuth(...args);
-            const token = (client as any).getToken();
-            if (token && navigator.serviceWorker.controller) {
-              navigator.serviceWorker.controller.postMessage({ type: 'AUTH_TOKEN', token });
-            }
-            return result;
-          };
-        }
-      }
+      this.forwardAuthToken(client);
 
       // Initialize stats collector (namespaced by CMS ID)
       const cmsId = config.activeCmsId;
@@ -636,14 +632,6 @@ class PwaPlayer {
     this.core.on(E.SCHEDULE_RECEIVED, (schedule: any) => {
       this.updateStatus('Processing schedule...');
 
-      // Extract scheduleId for stats tracking
-      // Check layouts or campaigns for scheduleId
-      if (schedule.layouts && schedule.layouts.length > 0) {
-        this.currentScheduleId = parseInt(schedule.layouts[0].scheduleid) || -1;
-      } else if (schedule.campaigns && schedule.campaigns.length > 0) {
-        this.currentScheduleId = parseInt(schedule.campaigns[0].scheduleid) || -1;
-      }
-
       // Selectively clear preloaded layouts not in the new schedule.
       // Keep warm entries whose layout ID is still scheduled — their DOM is still valid.
       // (The CMS schedule CRC changes every collection due to timestamps, even when
@@ -672,8 +660,6 @@ class PwaPlayer {
         }
         this.scheduledLayoutIds = scheduledIds;
       }
-
-      log.debug('Current scheduleId for stats:', this.currentScheduleId);
     });
 
     this.core.on(E.LAYOUT_PREPARE_REQUEST, async (layoutId: number) => {
@@ -708,6 +694,14 @@ class PwaPlayer {
     });
 
     this.core.on(E.COLLECTION_COMPLETE, () => {
+      if (!this.core.isInOfflineMode()) this.faults.clear('COLLECTION_FAILED');
+
+      // Accepted again in the CMS: close the setup screen that the rejection opened
+      if (this._displayRejected && !this.core.isInOfflineMode()) {
+        this._displayRejected = false;
+        this.setupOverlay?.hide();
+      }
+
       const layoutId = this.core.getCurrentLayoutId();
       if (layoutId) {
         this.updateStatus(`Playing layout ${layoutId}`);
@@ -723,13 +717,14 @@ class PwaPlayer {
       this.updateStatus(`Collection error: ${error}`, 'error');
 
       // Display not found / not authorized — show setup screen so user can re-register
-      const msg = error?.message || String(error);
-      if (msg.includes('403') && (msg.includes('Display not found') || msg.includes('not authorized'))) {
+      if (isDisplayRejected(error)) {
         log.warn('Display not registered or not authorized — showing setup screen');
         if (!this.setupOverlay) {
           this.setupOverlay = new SetupOverlay();
         }
-        this.setupOverlay.show();
+        // Once per rejection: collections go on, and it may have been closed by hand
+        if (!this._displayRejected) this.setupOverlay.show();
+        this._displayRejected = true;
         return;
       }
 
@@ -753,15 +748,38 @@ class PwaPlayer {
     // Overlay layout push from XMR
     this.core.on(E.OVERLAY_LAYOUT_REQUEST, async (layoutId: number) => {
       log.info('Overlay layout requested:', layoutId);
-      // Re-use existing overlay rendering (schedule-driven overlays already work)
-      // Just need to prepare and render the overlay layout
-      await this.prepareLayout(layoutId);
-      this.renderer.showLayout(layoutId);
+      await this.overlays.push(layoutId);
+    });
+
+    // Overlays scheduled in the CMS
+    this.core.on(E.OVERLAYS_SCHEDULED, async (overlays: Array<{ layoutId: number; priority: number; scheduleId: number }>) => {
+      this._overlayScheduleIds = new Map(overlays.map(o => [o.layoutId, o.scheduleId]));
+      await this.overlays.setScheduled(overlays);
+    });
+
+    this.renderer.on('overlayPlayed', (layoutId: number) => {
+      this.core.overlayPlayed(layoutId);
+      if (this._overlayScheduleIds.has(layoutId)) {
+        scheduleManager.recordPlay(String(layoutId)); // for its plays per hour
+        this.core.checkOverlays();
+      }
+    });
+
+    // Proof of play
+    this.renderer.on('overlayStart', (layoutId: number, layout: any) => {
+      if (layout?.enableStat === false) return;
+      this.statsCollector?.startLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
+        .catch((err: any) => log.error('Failed to start overlay stat:', err));
+    });
+    this.renderer.on('overlayEnd', (layoutId: number) => {
+      this.statsCollector?.endLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
+        .catch((err: any) => log.error('Failed to end overlay stat:', err));
     });
 
     // Revert to schedule (undo XMR layout override)
     this.core.on(E.REVERT_TO_SCHEDULE, () => {
       log.info('Reverting to scheduled content');
+      this.overlays.clearPushed();
       this.updateStatus('Reverting to schedule...');
     });
 
@@ -795,6 +813,9 @@ class PwaPlayer {
       await this.submitLogs();
     });
 
+    // Active faults (every minute, and on each collection)
+    this.core.on(E.SUBMIT_FAULTS_REQUEST, () => this.submitFaults());
+
     // Screenshot capture (triggered by XMR or periodic interval)
     this.core.on(E.SCREENSHOT_REQUEST, async () => {
       await this.captureAndSubmitScreenshot();
@@ -802,6 +823,11 @@ class PwaPlayer {
 
     // Handle check-pending-layout events — layout was pending download, now ready
     this.core.on(E.CHECK_PENDING_LAYOUT, async (layoutId: number) => {
+      if (this._pendingOverlays.delete(layoutId)) {
+        this.core.pendingLayouts.delete(layoutId);
+        await this.overlays.update();
+        if (!this.scheduledLayoutIds.has(layoutId)) return;
+      }
       await this.prepareLayout(layoutId);
       this.renderer.showLayout(layoutId);
     });
@@ -1077,6 +1103,15 @@ class PwaPlayer {
     this.core.on(E.FILES_RECEIVED, (files: any[]) => {
       this.rememberStoredNames(files);
       this.updateStatus(`Downloading ${files.length} files...`);
+
+      // Over SOAP, data widgets carry their data in the HTML: fetch it again when it changes
+      this._widgetUpdated = new Map(files.filter(f => f.type === 'resource' && f.updated)
+        .map(f => [`${f.layoutid}/${f.regionid}/${f.id}`, f.updated]));
+      refreshWidgetHtml(files, {
+        read: async (key) => (await store.get(`${STORE_PREFIX}/widgets`, key))?.text() ?? null,
+        fetchHtml: (layoutId, regionId, widgetId) => this.xmds.getResource(layoutId, regionId, widgetId),
+        save: cacheWidgetHtml,
+      });
     });
 
     // Offline start: the CMS is unreachable, but the file list was cached earlier
@@ -1838,6 +1873,9 @@ class PwaPlayer {
       const layoutDur = this.core.getLayoutDuration(layoutId) || _layout?.duration;
       this.timelineOverlay?.update(null, layoutId, layoutDur);
 
+      this.currentScheduleId = scheduleManager.getScheduleId(layoutId);
+      this.faults.clear('LAYOUT_LOAD_FAILED', { layoutId });
+
       // Track stats: start layout (only if enableStat is not disabled)
       if (this.statsCollector && this._currentLayoutEnableStat) {
         this.statsCollector.startLayout(layoutId, this.currentScheduleId).catch((err: any) => {
@@ -1881,7 +1919,8 @@ class PwaPlayer {
 
       // If a new layout is already pending download, don't advance
       // (avoids redundant XMDS calls and duplicate download requests)
-      const pending = this.core.getPendingLayouts();
+      const pending = this.core.getPendingLayouts()
+        .filter(id => this.scheduledLayoutIds.has(id) || !this._pendingOverlays.has(id));
       if (pending.length > 0) {
         log.info(`Layout ${pending[0]} pending download, skipping advance`);
         return;
@@ -1900,7 +1939,7 @@ class PwaPlayer {
 
       // Track stats: start widget/media (only if enableStat is not disabled)
       if (this.statsCollector && mediaId && data.enableStat !== false) {
-        this.statsCollector.startWidget(mediaId, layoutId, this.currentScheduleId).catch((err: any) => {
+        this.statsCollector.startWidget(mediaId, layoutId, this.currentScheduleId, widgetId).catch((err: any) => {
           log.error('Failed to start widget stat:', err);
         });
       }
@@ -1912,7 +1951,7 @@ class PwaPlayer {
 
       // Track stats: end widget/media (only if enableStat is not disabled)
       if (this.statsCollector && mediaId && data.enableStat !== false) {
-        this.statsCollector.endWidget(mediaId, layoutId, this.currentScheduleId).catch((err: any) => {
+        this.statsCollector.endWidget(mediaId, layoutId, this.currentScheduleId, widgetId).catch((err: any) => {
           log.error('Failed to end widget stat:', err);
         });
       }
@@ -1948,7 +1987,7 @@ class PwaPlayer {
           if (triggerCode) {
             this.core.handleTrigger(triggerCode);
           } else if (layoutCode) {
-            this.core.changeLayout(layoutCode);
+            this.core.changeLayoutByCode(layoutCode);
           }
           break;
 
@@ -2114,6 +2153,30 @@ class PwaPlayer {
         log.error(`Failed to check/re-download ${storedAs}:`, err.message);
       }
     });
+  }
+
+  /**
+   * Get an overlay layout ready to render. If its files are not here yet, it is
+   * marked as pending, and CHECK_PENDING_LAYOUT follows once they are.
+   */
+  private async loadOverlay(layoutId: number): Promise<string | null> {
+    const xlfXml = await (await store.get(`${STORE_PREFIX}/layouts`, String(layoutId)))?.text();
+    if (!xlfXml) {
+      log.info('Overlay layout not in cache yet, marking as pending:', layoutId);
+      this._pendingOverlays.add(layoutId);
+      this.core.setPendingLayout(layoutId, [String(layoutId)]);
+      return null;
+    }
+    const xlfDoc = new DOMParser().parseFromString(xlfXml, 'text/xml');
+    const { allMedia } = this.getMediaIds(xlfDoc);
+    if (!await this.checkAllMediaCached(allMedia)) {
+      log.info('Waiting for the media of overlay layout', layoutId);
+      this._pendingOverlays.add(layoutId);
+      this.core.setPendingLayout(layoutId, allMedia);
+      return null;
+    }
+    await this.fetchWidgetHtml(xlfDoc, layoutId);
+    return xlfXml;
   }
 
   /**
@@ -2323,7 +2386,8 @@ class PwaPlayer {
                 }
 
                 if (!html) {
-                  html = await this.xmds.getResource(layoutId, regionId, widgetId);
+                  html = stampWidgetHtml(await this.xmds.getResource(layoutId, regionId, widgetId),
+                    this._widgetUpdated.get(storeId));
                   log.debug(`Retrieved widget HTML for ${type} ${widgetId} from CMS`);
                 }
                 // Always process: injects <base> tag, rewrites IC hostAddress.
@@ -2519,6 +2583,34 @@ class PwaPlayer {
   }
 
   /**
+   * Browser-mode: forward the REST client's JWT token to the
+   * Service Worker so its cache-through layer (RequestHandlerBrowser)
+   * can inject the `Authorization: Bearer <jwt>` header on CMS
+   * cache-miss fetches. No-op when the client doesn't expose a
+   * token (XMDS) or when no SW is controlling (Electron wrapper).
+   *
+   * Protocol contract lives in
+   *   packages/sw/src/request-handler-browser.js (see the
+   *   `AuthTokenMessage` typedef in the top-of-file JSDoc).
+   * Message shape: `{ type: 'AUTH_TOKEN', token: string }`.
+   */
+  private forwardAuthToken(client: any) {
+    if (client.getToken && navigator.serviceWorker?.controller) {
+      const origAuth = client._authenticate?.bind(client);
+      if (origAuth) {
+        client._authenticate = async function(...args: any[]) {
+          const result = await origAuth(...args);
+          const token = client.getToken();
+          if (token && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'AUTH_TOKEN', token });
+          }
+          return result;
+        };
+      }
+    }
+  }
+
+  /**
    * Generic submission pipeline for stats and logs.
    * Handles in-flight guard, sync delegation, CMS submission, and cleanup.
    */
@@ -2533,10 +2625,16 @@ class PwaPlayer {
   }): Promise<void> {
     const { name, pendingFlag, getItems, formatFn, delegateFn, submitFn, clearFn } = options;
 
-    // Guard: don't start a new delegation while one is in-flight
+    // Guard: don't start a new delegation while one is in-flight. If the lead does
+    // not answer in a minute, this follower submits its own data from then on.
     if (this[pendingFlag] !== null) {
-      log.debug(`${name} delegation in-flight, skipping`);
-      return;
+      if (Date.now() - this._delegatedAt < 60_000) {
+        log.debug(`${name} delegation in-flight, skipping`);
+        return;
+      }
+      log.warn(`[Sync] Lead did not submit our ${name}, submitting directly from now on`);
+      this[pendingFlag] = null;
+      this._leadSubmits = false;
     }
 
     try {
@@ -2550,16 +2648,17 @@ class PwaPlayer {
       const xml = formatFn(items);
 
       // Follower with live lead: delegate via BroadcastChannel
-      if (this.syncManager && !this.syncManager.isLead && this._syncLeadAlive()) {
+      if (this.syncManager && !this.syncManager.isLead && this._leadSubmits && this._syncLeadAlive()) {
         log.info(`[Sync] Delegating ${items.length} ${name} to lead`);
         this[pendingFlag] = items;
+        this._delegatedAt = Date.now();
         delegateFn(xml);
         return;
       }
 
       // Lead, standalone, or lead-dead follower: submit directly
       if (this.syncManager && !this.syncManager.isLead) {
-        log.warn(`[Sync] Lead not alive, submitting ${name} directly`);
+        log.info(`[Sync] Submitting ${name} without the lead`);
       }
 
       log.info(`Submitting ${items.length} ${name} to CMS...`);
@@ -2616,7 +2715,7 @@ class PwaPlayer {
       getItems: async () => this.logReporter.getLogsForSubmission(
         await this.logReporter.getSubmissionBatchSize()
       ),
-      formatFn: formatLogs,
+      formatFn: (logs) => formatLogs(logs, { faultsAsEvents: !this.hasReportFaults() }),
       delegateFn: (xml) => this.syncManager.reportLogs(xml),
       submitFn: (xml) => this.xmds.submitLog(xml),
       clearFn: (items) => this.logReporter.clearSubmittedLogs(items),
@@ -2624,30 +2723,25 @@ class PwaPlayer {
   }
 
   /**
-   * Report a fault to both the log dashboard and the player_faults dashboard.
-   * Combines logReporter.reportFault() (log dashboard) with submitFault() (faults dashboard).
+   * Report a fault, which raises an alert in the CMS: with ReportFaults
+   * where it exists, otherwise with an event in the log.
    */
   private reportFault(code: string, reason: string, details?: { layoutId?: number; regionId?: string; widgetId?: string }): void {
     this.logReporter?.reportFault(code, reason);
-    this.submitFault(code, reason, details);
+    this.faults.add(code, reason, details);
+    this.submitFaults();
   }
 
-  /**
-   * Submit a fault report to CMS for the player_faults dashboard.
-   */
-  private submitFault(code: string, reason: string, details?: { layoutId?: number; regionId?: string; widgetId?: string }) {
-    if (!this.xmds) return;
+  /** ReportFaults was added in XMDS v6 */
+  private hasReportFaults(): boolean {
+    return this.xmds?.schemaVersion >= 6;
+  }
 
-    const fault = JSON.stringify([{
-      code,
-      reason,
-      date: new Date().toISOString().replace('T', ' ').substring(0, 19),
-      ...details
-    }]);
-
-    this.xmds.reportFaults(fault).catch((err: any) => {
-      log.debug('reportFaults failed (non-critical):', err);
-    });
+  /** Send the active faults to the CMS, if they changed */
+  private submitFaults() {
+    if (this.hasReportFaults()) {
+      this.faults.submit((json) => this.xmds.reportFaults(json));
+    }
   }
 
   /**

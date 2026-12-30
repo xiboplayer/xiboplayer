@@ -6,6 +6,7 @@
 
 import { createLogger } from '@xiboplayer/utils';
 import { evaluateCriteria } from './criteria.js';
+import { OverlayScheduler } from './overlays.js';
 import { buildScheduleQueue, canSimulatedPlay, parseLayoutFile } from './timeline.js';
 
 const log = createLogger('Schedule');
@@ -17,6 +18,9 @@ export class ScheduleManager {
     this.interruptScheduler = options.interruptScheduler || null; // Optional interrupt scheduler
     this.displayProperties = options.displayProperties || {}; // CMS display custom properties
     this.weatherData = {}; // Weather data from GetWeather XMDS call
+    this._overlays = new OverlayScheduler();
+    this._overlays.setScheduleManager(this);
+    this._criteriaValues = new Map(); // metric → { value, expires }, pushed by the CMS
     this.playerLocation = null; // { latitude, longitude } from Geolocation API
     this._layoutMetadata = new Map(); // layoutFile → { syncEvent, shareOfVoice, ... }
 
@@ -31,6 +35,7 @@ export class ScheduleManager {
    */
   setSchedule(schedule) {
     this.schedule = schedule;
+    this._overlays.setOverlays(schedule?.overlays);
     this._invalidateQueue();
   }
 
@@ -224,6 +229,17 @@ export class ScheduleManager {
   }
 
   /**
+   * Get the overlays to show now, on top of the layouts. As with layouts, those
+   * with the highest priority, once the ones that cannot play now are left out.
+   * @returns {Array} Overlay objects of the schedule
+   */
+  getCurrentOverlays() {
+    const overlays = this._overlays.getCurrentOverlays()
+      .filter(o => this.canPlayLayout(String(parseLayoutFile(o.file)), o.maxPlaysPerHour));
+    return overlays.filter(o => (o.priority || 0) === (overlays[0].priority || 0)); // sorted by priority
+  }
+
+  /**
    * Get layouts active at a specific time.
    * Skips rate limiting and interrupt processing (those depend on real-time state).
    * Used by timeline calculator to predict future playback.
@@ -255,7 +271,7 @@ export class ScheduleManager {
         if (!this.isRecurringScheduleActive(layout, now)) continue;
         if (!this.isTimeActive(layout, now)) continue;
         if (layout.criteria && layout.criteria.length > 0) {
-          if (!evaluateCriteria(layout.criteria, { now, displayProperties: this.displayProperties, weatherData: this.weatherData })) continue;
+          if (!this.matchesCriteria(layout, now)) continue;
         }
         if (layout.isGeoAware && layout.geoLocation) {
           if (!this.isWithinGeoFence(layout.geoLocation)) continue;
@@ -420,7 +436,7 @@ export class ScheduleManager {
 
         // Check criteria conditions (date/time, display properties)
         if (layout.criteria && layout.criteria.length > 0) {
-          if (!evaluateCriteria(layout.criteria, { now, displayProperties: this.displayProperties, weatherData: this.weatherData })) {
+          if (!this.matchesCriteria(layout, now)) {
             _log('[Schedule] Layout', layout.id, 'filtered by criteria');
             continue;
           }
@@ -563,6 +579,54 @@ export class ScheduleManager {
   isSyncEvent(layoutFile) {
     const meta = this._layoutMetadata.get(layoutFile);
     return meta?.syncEvent === true;
+  }
+
+  /**
+   * Get the id of the schedule event a layout is playing for (proof of play).
+   * If several events have the layout, the active one with the highest priority.
+   * @param {string|number} layoutId
+   * @returns {number} 0 if no event has it, e.g. the default layout
+   */
+  getScheduleId(layoutId) {
+    const id = parseLayoutFile(layoutId);
+    const has = (layout) => parseLayoutFile(layout.file || layout.id) === id;
+    const events = [
+      ...(this.schedule?.layouts || []).filter(has),
+      ...(this.schedule?.campaigns || []).filter(c => c.layouts?.some(has)),
+    ];
+    const now = new Date();
+    const active = events.filter(e => this.isRecurringScheduleActive(e, now) && this.isTimeActive(e, now));
+    const [event] = (active.length > 0 ? active : events)
+      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    return parseInt(event?.scheduleid, 10) || 0;
+  }
+
+  /**
+   * Set metric values pushed by the CMS (XMR criteriaUpdate).
+   * @param {Array<{metric: string, value: string, ttl: number}>} updates - ttl in seconds
+   */
+  setCriteriaValues(updates) {
+    for (const { metric, value, ttl } of updates) {
+      if (!metric) continue;
+      this._criteriaValues.set(metric, { value, expires: Date.now() + (Number(ttl) || 0) * 1000 });
+    }
+  }
+
+  /**
+   * Whether the criteria of a schedule item (layout, command, action) are met.
+   * @param {{ criteria?: Array }} item
+   * @param {Date} [now]
+   * @returns {boolean}
+   */
+  matchesCriteria(item, now = new Date()) {
+    if (!item.criteria?.length) return true;
+    const criteriaValues = {};
+    for (const [metric, { value, expires }] of this._criteriaValues) {
+      if (expires > now.getTime()) criteriaValues[metric] = value;
+    }
+    return evaluateCriteria(item.criteria, {
+      now, displayProperties: this.displayProperties, weatherData: this.weatherData, criteriaValues,
+    });
   }
 
   /**
@@ -732,7 +796,7 @@ export class ScheduleManager {
     if (!this.schedule?.actions) return [];
 
     const now = new Date();
-    return this.schedule.actions.filter(action => this.isTimeActive(action, now));
+    return this.schedule.actions.filter(action => this.isTimeActive(action, now) && this.matchesCriteria(action, now));
   }
 
   /**

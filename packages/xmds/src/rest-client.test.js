@@ -62,6 +62,62 @@ describe('RestClient', () => {
     vi.restoreAllMocks();
   });
 
+  // ─── RegisterDisplay ────────────────────────────────────────
+
+  describe('RegisterDisplay commands and tags', () => {
+    const parse = (display) => client._parseRegisterDisplayJson({
+      display: { '@attributes': { code: 'READY' }, ...display },
+    });
+
+    it('reads commands keyed by code (empty XML elements arrive as [])', () => {
+      const { commands } = parse({
+        commands: {
+          REBOOT: { commandString: 'reboot', validationString: [], createAlertOn: 'failure' },
+          EMPTY: { commandString: [], validationString: [], createAlertOn: 'never' },
+        },
+      });
+
+      expect(commands).toEqual([
+        { commandCode: 'REBOOT', commandString: 'reboot', validationString: '' },
+        { commandCode: 'EMPTY', commandString: '', validationString: '' },
+      ]);
+    });
+
+    it('joins tag names and values as name|value', () => {
+      expect(parse({ tags: ['lobby', 'geoApiKey|abc123'] }).tags).toEqual(['lobby', 'geoApiKey|abc123']);
+      expect(parse({ tags: { tag: [{ tagName: 'lobby' }, { tagName: 'geoApiKey', tagValue: 'abc123' }] } }).tags)
+        .toEqual(['lobby', 'geoApiKey|abc123']);
+      expect(parse({ tags: { tag: { tagName: 'geoApiKey', tagValue: 'abc123' } } }).tags)
+        .toEqual(['geoApiKey|abc123']);
+    });
+
+    it('still reads commands sent as a list', () => {
+      const { commands } = parse({ commands: [{ code: 'REBOOT', commandString: 'reboot' }] });
+      expect(commands).toEqual([{ commandCode: 'REBOOT', commandString: 'reboot', validationString: '' }]);
+    });
+  });
+
+  describe('Statistics and logs of another display', () => {
+    it('are refused, since REST would file them under this display', async () => {
+      fetchWithRetry.mockResolvedValue(mockResponse(200, { success: true }, { 'Content-Type': 'application/json' }));
+      client._token = 't';
+      client._tokenExpiresAt = Date.now() + 3600_000;
+      client._displayId = 42;
+
+      await expect(client.submitStats('<stats/>', 'hw-002')).rejects.toThrow(/another display/);
+      await expect(client.submitLog('<logs/>', 'hw-002')).rejects.toThrow(/another display/);
+      expect(await client.submitStats('<stats/>')).toBe(true);
+      expect(await client.submitLog('<logs/>', 'hw-001')).toBe(true);
+    });
+  });
+
+  describe('RequiredFiles', () => {
+    it('keeps the layout code', () => {
+      const { files } = client._parseRequiredFilesV2({ layouts: [{ id: 628, code: 'o2nlmap' }, { id: 629 }] });
+      expect(files.map(f => f.code)).toEqual(['o2nlmap', null]);
+    });
+  });
+
   // ─── JWT authentication ─────────────────────────────────────
 
   describe('JWT authentication', () => {

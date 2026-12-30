@@ -357,4 +357,24 @@ describe('parseScheduleResponse', () => {
     expect(overlay.toDt).toBeUndefined();
     expect(overlay.scheduleId).toBeUndefined();
   });
+
+  describe('files a layout depends on', () => {
+    // The CMS writes <dependents> inside a layout and <dependants> for all of them
+    const schedule = (tag) => parseScheduleResponse(`<schedule>
+      <default file="1"><${tag}><file>default.png</file></${tag}></default>
+      <layout file="10" fromdt="1970-01-01 01:00:00" todt="2038-01-19 04:14:07" scheduleid="5" priority="0">
+        <${tag}><file>a.png</file><file>b.mp4</file></${tag}>
+      </layout>
+      <campaign id="3" scheduleid="6" priority="0"><layout file="11"><${tag}><file>c.png</file></${tag}></layout></campaign>
+      <dependants><file>bundle.min.js</file></dependants>
+    </schedule>`);
+
+    it.each(['dependents', 'dependants'])('are read from <%s>', (tag) => {
+      const result = schedule(tag);
+      expect(result.layouts[0].dependants).toEqual(['a.png', 'b.mp4']);
+      expect(result.campaigns[0].layouts[0].dependants).toEqual(['c.png']);
+      expect(result.defaultDependants).toEqual(['default.png']);
+      expect(result.dependants).toEqual(['bundle.min.js']);
+    });
+  });
 });

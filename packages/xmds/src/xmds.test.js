@@ -72,6 +72,105 @@ describe('XmdsClient - RegisterDisplay', () => {
   });
 });
 
+/** RegisterDisplay answer as Xibo CMS builds it (lib/Xmds/Soap5.php) */
+const REGISTER_DISPLAY_XML = `<?xml version="1.0"?>
+<display date="2026-12-29 10:00:00" timezone="Europe/Madrid" status="0" code="READY" message="Display is active and ready to start." version_instructions="" localDate="2026-12-29 10:00:00">
+  <collectInterval type="number">300</collectInterval>
+  <xmrType type="string">ws</xmrType>
+  <commands>
+    <REBOOT>
+      <commandString><![CDATA[reboot]]></commandString>
+      <validationString><![CDATA[]]></validationString>
+      <createAlertOn><![CDATA[failure]]></createAlertOn>
+    </REBOOT>
+    <Lights_Off>
+      <commandString><![CDATA[http|http://lights.local/off?room=1&zone=2|application/json]]></commandString>
+      <validationString><![CDATA[200]]></validationString>
+      <createAlertOn><![CDATA[never]]></createAlertOn>
+    </Lights_Off>
+    <command>
+      <commandString><![CDATA[uptime]]></commandString>
+      <validationString><![CDATA[]]></validationString>
+      <createAlertOn><![CDATA[never]]></createAlertOn>
+    </command>
+  </commands>
+  <tags>
+    <tag><tagName>lobby</tagName></tag>
+    <tag><tagName>geoApiKey</tagName><tagValue>abc123</tagValue></tag>
+  </tags>
+</display>`;
+
+describe('XmdsClient - RegisterDisplay commands and tags', () => {
+  const client = new XmdsClient({ cmsUrl: 'https://cms.example.com' });
+
+  it('should parse commands named after their code, as the CMS sends them', () => {
+    const { commands } = client.parseRegisterDisplayResponse(REGISTER_DISPLAY_XML);
+
+    expect(commands).toEqual([
+      { commandCode: 'REBOOT', commandString: 'reboot', validationString: '' },
+      {
+        commandCode: 'Lights_Off',
+        commandString: 'http|http://lights.local/off?room=1&zone=2|application/json',
+        validationString: '200',
+      },
+      { commandCode: 'command', commandString: 'uptime', validationString: '' },
+    ]);
+  });
+
+  it('should join tag names and values as name|value', () => {
+    const { tags } = client.parseRegisterDisplayResponse(REGISTER_DISPLAY_XML);
+    expect(tags).toEqual(['lobby', 'geoApiKey|abc123']);
+  });
+
+  it('should still parse plain text tags', () => {
+    const { tags } = client.parseRegisterDisplayResponse(
+      '<display code="READY"><tags><tag>geoApiKey|abc123</tag></tags></display>');
+    expect(tags).toEqual(['geoApiKey|abc123']);
+  });
+
+  it('should still parse commands in the attribute format', () => {
+    const { commands } = client.parseRegisterDisplayResponse(`<display code="READY"><commands>
+      <command code="REBOOT" commandString="reboot" validationString="ok"/>
+      <command commandCode="RESTART" commandString="restart"/>
+    </commands></display>`);
+
+    expect(commands).toEqual([
+      { commandCode: 'REBOOT', commandString: 'reboot', validationString: 'ok' },
+      { commandCode: 'RESTART', commandString: 'restart', validationString: '' },
+    ]);
+  });
+});
+
+describe('XmdsClient - SOAP faults', () => {
+  // PHP sends faults with HTTP 500
+  const fault = (text) => new Response(`<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body><SOAP-ENV:Fault><faultcode>Receiver</faultcode><faultstring>${text}</faultstring></SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>`, { status: 500, statusText: 'Internal Server Error' });
+  const client = new XmdsClient({ cmsUrl: 'https://cms.example.com', retryOptions: { maxRetries: 2, baseDelayMs: 1 } });
+
+  it('should report the text of the fault, without asking again', async () => {
+    global.fetch = vi.fn(async () => fault('This Display is not authorised.'));
+    await expect(client.schedule()).rejects.toThrow('SOAP Fault: This Display is not authorised.');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('should still retry other server errors', async () => {
+    global.fetch = vi.fn(async () => new Response('<html>Bad Gateway</html>', { status: 502, statusText: 'Bad Gateway' }));
+    await expect(client.schedule()).rejects.toThrow('XMDS Schedule failed: 502 Bad Gateway');
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('XmdsClient - RequiredFiles', () => {
+  it('should keep the date of the data of a widget', () => {
+    const client = new XmdsClient({ cmsUrl: 'https://cms.example.com' });
+    const { files } = client.parseRequiredFilesResponse(`<files>
+      <file type="resource" id="30" layoutid="10" regionid="20" mediaid="30" updated="1767000000"/>
+      <file type="media" id="5" size="10" md5="x" download="http" path="https://cms/5.jpg"/>
+    </files>`);
+    expect(files.map(f => f.updated)).toEqual([1767000000, 0]);
+  });
+});
+
 describe('XmdsClient - URL construction', () => {
   let client;
   let mockFetch;

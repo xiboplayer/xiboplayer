@@ -277,24 +277,27 @@ export class RestClient {
     for (const [key, value] of Object.entries(display)) {
       if (key === '@attributes' || key === 'file') continue;
       if (key === 'commands') {
-        if (Array.isArray(value)) {
-          commands = value.map(c => ({
-            commandCode: c.code || c.commandCode || '',
-            commandString: c.commandString || ''
-          }));
-        }
+        // The CMS keys commands by code: { REBOOT: { commandString, validationString } }.
+        // Older form: [{ code, commandString }]. Empty XML elements arrive as [].
+        const text = (v) => typeof v === 'string' ? v : '';
+        const list = Array.isArray(value)
+          ? value.map(c => [c.code || c.commandCode || '', c])
+          : Object.entries(value || {});
+        commands = list.map(([commandCode, c]) => ({
+          commandCode,
+          commandString: text(c?.commandString),
+          validationString: text(c?.validationString)
+        }));
         continue;
       }
       if (key === 'tags') {
-        const extractTag = (t) => typeof t === 'object' ? (t.tag || t.value || '') : String(t);
-        if (Array.isArray(value)) {
-          tags = value.map(extractTag).filter(Boolean);
-        } else if (value && typeof value === 'object') {
-          const t = extractTag(value);
-          if (t) tags = [t];
-        } else if (typeof value === 'string' && value) {
-          tags = [value];
-        }
+        // The CMS sends ['name|value']; unflattened XML gives { tag: [{ tagName, tagValue }] }
+        const extractTag = (t) => {
+          if (typeof t !== 'object') return String(t);
+          if (t?.tagName) return typeof t.tagValue === 'string' ? `${t.tagName}|${t.tagValue}` : t.tagName;
+          return t?.tag || t?.value || '';
+        };
+        tags = [value?.tag ?? value ?? []].flat().map(extractTag).filter(Boolean);
         continue;
       }
       settings[key] = typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -371,7 +374,7 @@ export class RestClient {
         path: l.url || null,
         saveAs: null,
         fileType: null,
-        code: null,
+        code: l.code || null,
         layoutid: null,
         regionid: null,
         mediaid: null,
@@ -470,10 +473,21 @@ export class RestClient {
   }
 
   /**
+   * REST files everything under the display of its token. A sync group lead that
+   * submitted for a follower would mix the data of both, so it must not try.
+   */
+  _checkOwnDisplay(hardwareKey) {
+    if (hardwareKey && hardwareKey !== this.config.hardwareKey) {
+      throw new Error('REST cannot submit for another display');
+    }
+  }
+
+  /**
    * SubmitLog - submit player logs to CMS.
    * POST /displays/{id}/logs → JSON acknowledgement
    */
   async submitLog(logXml, hardwareKeyOverride = null) {
+    this._checkOwnDisplay(hardwareKeyOverride);
     const body = Array.isArray(logXml) ? { logs: logXml } : { logXml };
     const result = await this.restSend('POST', `/displays/${this._displayId}/logs`, body);
     return result?.success === true;
@@ -495,6 +509,7 @@ export class RestClient {
    * POST /displays/{id}/stats → JSON acknowledgement
    */
   async submitStats(statsXml, hardwareKeyOverride = null) {
+    this._checkOwnDisplay(hardwareKeyOverride);
     try {
       const body = Array.isArray(statsXml) ? { stats: statsXml } : { statXml: statsXml };
       const result = await this.restSend('POST', `/displays/${this._displayId}/stats`, body);

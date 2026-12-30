@@ -16,6 +16,38 @@ function dateStr(hoursOffset = 0) {
   return d.toISOString();
 }
 
+describe('ScheduleManager - getScheduleId', () => {
+  it('finds the event a layout is playing for', () => {
+    const manager = new ScheduleManager();
+    const now = { fromdt: dateStr(-1), todt: dateStr(1) };
+    manager.setSchedule({
+      default: '9',
+      layouts: [
+        { id: '1', file: '1', scheduleid: '11', priority: 0, ...now },
+        { id: '2', file: '2', scheduleid: '20', priority: 0, fromdt: dateStr(-3), todt: dateStr(-2) },
+        { id: '2', file: '2', scheduleid: '21', priority: 0, ...now },
+        { id: '2', file: '2', scheduleid: '22', priority: 5, ...now },
+      ],
+      campaigns: [{ id: 'c', scheduleid: '30', priority: 0, ...now, layouts: [{ id: '3', file: '3', scheduleid: '30' }] }],
+    });
+
+    expect(manager.getScheduleId(1)).toBe(11);
+    expect(manager.getScheduleId(2)).toBe(22);
+    expect(manager.getScheduleId(3)).toBe(30);
+    // The default layout, or one pushed over XMR, belongs to no event
+    expect(manager.getScheduleId(9)).toBe(0);
+    expect(new ScheduleManager().getScheduleId(1)).toBe(0);
+  });
+
+  it('keeps the event of a layout that is still playing after its end', () => {
+    const manager = new ScheduleManager();
+    manager.setSchedule({
+      layouts: [{ id: '1', file: '1.xlf', scheduleid: '11', priority: 0, fromdt: dateStr(-3), todt: dateStr(-2) }],
+    });
+    expect(manager.getScheduleId(1)).toBe(11);
+  });
+});
+
 describe('ScheduleManager - Campaigns', () => {
   let manager;
 

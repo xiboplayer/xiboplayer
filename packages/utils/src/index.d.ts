@@ -74,7 +74,7 @@ export function extractPwaConfig(
 export function fetchWithRetry(
   url: string,
   options?: RequestInit,
-  retryOptions?: { maxRetries?: number; baseDelayMs?: number }
+  retryOptions?: { maxRetries?: number; baseDelayMs?: number; isFinal?: (response: Response) => Promise<boolean> }
 ): Promise<Response>;
 
 export class CmsApiClient {

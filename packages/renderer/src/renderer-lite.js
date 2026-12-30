@@ -276,6 +276,10 @@ export const Transitions = {
   }
 };
 
+// Elements of a widget that react to a tap themselves
+const WIDGET_CONTROLS = 'a[href], button, input, select, textarea, label, summary, '
+  + 'video[controls], audio[controls], [onclick], [role="button"], [contenteditable]';
+
 /**
  * RendererLite - Lightweight XLF renderer
  */
@@ -1282,6 +1286,8 @@ export class RendererLite {
       }
     }
 
+    if (touchActionCount > 0) this._forwardIframeClicks();
+
     this.setupKeyboardListener(allKeyboardActions);
 
     if (touchActionCount > 0 || allKeyboardActions.length > 0) {
@@ -1314,6 +1320,41 @@ export class RendererLite {
     element.addEventListener('click', handler);
     if (!element._actionHandlers) element._actionHandlers = [];
     element._actionHandlers.push(handler);
+  }
+
+  /**
+   * Clicks inside an iframe do not reach this document, so touch actions on
+   * the widget, its region or the layout would never fire. Repeat them on the
+   * iframe element, except those the widget uses itself (links, buttons, or
+   * anything that prevents the default action).
+   */
+  _forwardIframeClicks() {
+    for (const [, region] of this.regions) {
+      for (const [widgetId, widgetEl] of region.widgetElements) {
+        if (widgetEl.tagName !== 'IFRAME' || widgetEl._stopClickForwarding) continue;
+
+        const forward = (event) => {
+          if (event.defaultPrevented || event.target.closest?.(WIDGET_CONTROLS)) return;
+          widgetEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        };
+        let doc = null;
+        const listen = () => {
+          doc = widgetEl.contentDocument; // null for a page from another site
+          doc?.addEventListener('click', forward);
+        };
+        const onLoad = () => {
+          listen();
+          if (!doc) this.log.warn(`Widget ${widgetId} shows another site: touch actions cannot fire over it`);
+        };
+        listen();
+        widgetEl.addEventListener('load', onLoad);
+        widgetEl._stopClickForwarding = () => {
+          widgetEl.removeEventListener('load', onLoad);
+          doc?.removeEventListener('click', forward);
+          delete widgetEl._stopClickForwarding;
+        };
+      }
+    }
   }
 
   /**
@@ -1401,10 +1442,12 @@ export class RendererLite {
 
   /** Remove all action listeners (touch + keyboard) */
   removeActionListeners() {
+    this._cleanElementActionHandlers(this.container); // layout-level actions
     for (const [, region] of this.regions) {
       this._cleanElementActionHandlers(region.element);
       for (const [, widgetEl] of region.widgetElements) {
         this._cleanElementActionHandlers(widgetEl);
+        widgetEl._stopClickForwarding?.();
       }
     }
     this.removeKeyboardListener();
@@ -1868,6 +1911,11 @@ export class RendererLite {
     regionEl.style.zIndex = String(regionConfig.zindex);
     regionEl.style.overflow = 'hidden';
 
+    // Drawer regions start fully hidden — shown only by navWidget actions
+    if (regionConfig.isDrawer) {
+      regionEl.style.display = 'none';
+    }
+
     // Apply scaled positioning
     this.applyRegionScale(regionEl, regionConfig);
 
@@ -1883,6 +1931,8 @@ export class RendererLite {
       width: regionConfig.width * sf,
       height: regionConfig.height * sf,
       complete: false,
+      isDrawer: regionConfig.isDrawer || false,
+      isCanvas: regionConfig.isCanvas || false,
       widgetElements: new Map(),
       ...stateProps,
     };
@@ -1896,17 +1946,8 @@ export class RendererLite {
     const region = this._createRegionEntry(
       regionConfig,
       `region_${regionConfig.id}`,
-      this.container,
-      {
-        isDrawer: regionConfig.isDrawer || false,
-        isCanvas: regionConfig.isCanvas || false,
-      }
+      this.container
     );
-
-    // Drawer regions start fully hidden — shown only by navWidget actions
-    if (regionConfig.isDrawer) {
-      region.element.style.display = 'none';
-    }
 
     // Filter expired widgets (fromDt/toDt time-gating within XLF)
     let widgets = regionConfig.widgets.filter(w => this._isWidgetActive(w));
@@ -2127,7 +2168,7 @@ export class RendererLite {
     // Collect readiness promises for each region's first (current) widget
     const readyPromises = [];
     for (const [regionId, region] of this.regions) {
-      if (region.widgets.length === 0) continue;
+      if (region.widgets.length === 0 || region.isDrawer) continue;
       const widget = region.widgets[region.currentIndex || 0];
       const element = region.widgetElements.get(widget.id);
       if (element) {
@@ -3869,10 +3910,11 @@ export class RendererLite {
     // Emit layout start event
     this.emit('layoutStart', layoutId, preloaded.layout);
 
-    // Reset all regions and start widget cycling
+    // Reset all regions and start widget cycling (drawers are action-triggered)
     for (const [regionId, region] of this.regions) {
       region.currentIndex = 0;
       region.complete = false;
+      if (region.isDrawer) continue;
       this.startRegion(regionId);
     }
 
@@ -4182,8 +4224,8 @@ export class RendererLite {
       overlayDiv.style.width = '100%';
       overlayDiv.style.height = '100%';
       overlayDiv.style.zIndex = String(1000 + priority); // Higher priority = higher z-index
-      overlayDiv.style.pointerEvents = 'auto'; // Enable clicks on overlay
-      overlayDiv.style.backgroundColor = layout.bgcolor;
+      overlayDiv.style.pointerEvents = 'none'; // Only its regions take touches
+      // No background: the layout underneath stays visible around the regions
 
       // Calculate scale for overlay layout
       this.calculateScale(layout);
@@ -4197,9 +4239,9 @@ export class RendererLite {
           overlayDiv,
           {
             className: 'renderer-lite-region overlay-region',
-            isCanvas: regionConfig.isCanvas || false,
           }
         );
+        region.element.style.pointerEvents = 'auto';
         overlayRegions.set(regionConfig.id, region);
       }
 
@@ -4235,22 +4277,25 @@ export class RendererLite {
       // Emit overlay start event
       this.emit('overlayStart', layoutId, layout);
 
-      // Start all overlay regions
+      // Start all overlay regions (drawers are action-triggered)
       for (const [regionId, region] of overlayRegions) {
+        if (region.isDrawer) continue;
         this.startOverlayRegion(layoutId, regionId);
       }
 
-      // Set overlay timer based on duration
-      if (layout.duration > 0) {
-        const durationMs = layout.duration * 1000;
-        const overlayState = this.activeOverlays.get(layoutId);
-        if (overlayState) {
-          overlayState.timer = setTimeout(() => {
-            this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
-            this.emit('overlayEnd', layoutId);
-          }, durationMs);
-        }
-      }
+      // Its regions go on until it is stopped: report each play of its duration
+      const overlayState = this.activeOverlays.get(layoutId);
+      const startPlay = () => {
+        overlayState.timer = setTimeout(() => {
+          this.log.info(`Overlay ${layoutId} duration expired (${layout.duration}s)`);
+          this.emit('overlayEnd', layoutId);
+          this.emit('overlayPlayed', layoutId); // unlike overlayEnd, not sent by stopOverlay()
+          if (this.activeOverlays.get(layoutId) !== overlayState) return; // stopped by a listener
+          this.emit('overlayStart', layoutId, layout);
+          startPlay();
+        }, layout.duration * 1000);
+      };
+      if (overlayState && layout.duration > 0) startPlay();
 
       this.log.info(`Overlay ${layoutId} started`);
 
