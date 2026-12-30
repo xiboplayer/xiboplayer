@@ -40,7 +40,10 @@ describe('one round of the queue without limits of plays', () => {
   it('holds for every mix of priorities and times', () => {
     for (let seed = 1; seed <= 300; seed++) {
       let state = seed;
-      const next = (limit) => (state = (state * 48271) % 2147483647) % limit;
+      const next = (limit) => {
+        state = (state * 48271) % 2147483647;
+        return state % limit;
+      };
       const layouts = Array.from({ length: 1 + next(6) }, (_, i) => layout(`${i}.xlf`, next(3)));
       const durations = new Map(layouts.map(({ file }) => [file, 1 + next(90)]));
       durations.set('default.xlf', 1 + next(90));
