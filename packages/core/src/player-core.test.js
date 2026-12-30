@@ -2171,6 +2171,141 @@ describe('PlayerCore', () => {
       });
     });
 
+    describe('when a layout is pushed', () => {
+      let screen;
+
+      /** Layouts 100 and 200 are scheduled, 100 plays */
+      beforeEach(() => {
+        vi.useFakeTimers();
+        screen = createScreen({ missing: [444], broken: [666] });
+        queueOf(100, 200);
+        collect();
+      });
+
+      afterEach(() => {
+        core.cleanup();
+        vi.useRealTimers();
+      });
+
+      it.each([
+        ['scheduled layouts', [100, 200]],
+        ['an empty schedule', []],
+      ])('should stay on screen at a collection with %s', async (_, ids) => {
+        const other = createSpy();
+        core.on('layout-expire-current', other);
+        core.on('no-layouts-scheduled', other);
+        await core.changeLayout('555', { duration: 60 });
+        queueOf(...ids);
+        collect();
+        expect(screen.running).toBe(555);
+        expect(screen.shown).toEqual([100, 555]);
+        expect(other).not.toHaveBeenCalled();
+      });
+
+      it('should stay on screen at a collection in a sync group', async () => {
+        core.syncManager = { stop: vi.fn() };
+        await core.changeLayout('555', { duration: 60 });
+        collect();
+        expect(screen.running).toBe(555);
+        expect(screen.shown).toEqual([100, 555]);
+      });
+
+      it('should repeat it until its time is over', async () => {
+        await core.changeLayout('555', { duration: 15 });
+        vi.advanceTimersByTime(10_000);
+        screen.end();
+        expect(screen.shown).toEqual([100, 555, 555]);
+        vi.advanceTimersByTime(5_000);
+        expect(screen.shown).toEqual([100, 555, 555, 100]);
+        expect(core.isLayoutOverridden()).toBe(false);
+      });
+
+      it('should play it once when it has no duration', async () => {
+        await core.changeLayout('555');
+        collect();
+        expect(core.isLayoutOverridden()).toBe(true);
+        screen.end();
+        expect(screen.shown).toEqual([100, 555, 100]);
+        expect(core.isLayoutOverridden()).toBe(false);
+      });
+
+      it('should go back to the schedule when it cannot be built', async () => {
+        await core.changeLayout('666', { duration: 60 });
+        expect(core.isLayoutOverridden()).toBe(false);
+        expect(screen.shown).toEqual([100]); // not interrupted
+        screen.end();
+        expect(screen.shown).toEqual([100, 200]);
+        vi.advanceTimersByTime(60_000); // its timer is gone
+        expect(screen.shown).toEqual([100, 200]);
+      });
+
+      it('should not interrupt the schedule when its time ends before it was ready', async () => {
+        await core.changeLayout('444', { duration: 30 });
+        screen.end();
+        expect(screen.shown).toEqual([100, 200]);
+        vi.advanceTimersByTime(30_000);
+        expect(core.isLayoutOverridden()).toBe(false);
+        screen.arrive(444);
+        expect(screen.shown).toEqual([100, 200]);
+      });
+
+      it('should show it as soon as it can be played again', async () => {
+        core.isLayoutBlacklisted = vi.fn(id => id === 555);
+        await core.changeLayout('555', { duration: 60 });
+        screen.end(); // meanwhile the schedule goes on
+        expect(screen.shown).toEqual([100, 555, 200]);
+        core.isLayoutBlacklisted = () => false;
+        collect(); // 200 is scheduled and plays, but the pushed one comes first
+        expect(screen.shown).toEqual([100, 555, 200, 555]);
+      });
+
+      it('should play queued layouts one after the other, each for its own time', async () => {
+        await core.changeLayout('555', { duration: 30, changeMode: 'queue' }); // nothing to wait for
+        await core.changeLayout('556', { duration: 20, changeMode: 'queue' });
+        await core.changeLayout('557', { changeMode: 'queue' });
+        await core.changeLayout('558', { changeMode: 'queue' });
+        expect(screen.shown).toEqual([100, 555]);
+
+        vi.advanceTimersByTime(30_000);
+        expect(screen.shown).toEqual([100, 555, 556]);
+        vi.advanceTimersByTime(19_000);
+        expect(screen.shown).toEqual([100, 555, 556]);
+        vi.advanceTimersByTime(1_000);
+        expect(screen.shown).toEqual([100, 555, 556, 557]);
+        screen.end(); // no duration: one play
+        expect(screen.shown).toEqual([100, 555, 556, 557, 558]);
+        screen.end();
+        expect(screen.shown).toEqual([100, 555, 556, 557, 558, 100]);
+        expect(core.isLayoutOverridden()).toBe(false);
+      });
+
+      it('should go on with the next queued layout when one cannot be built', async () => {
+        await core.changeLayout('555', { duration: 30 });
+        await core.changeLayout('666', { duration: 30, changeMode: 'queue' });
+        await core.changeLayout('557', { duration: 30, changeMode: 'queue' });
+        vi.advanceTimersByTime(30_000);
+        expect(screen.shown).toEqual([100, 555, 557]);
+        vi.advanceTimersByTime(29_000);
+        expect(core.isLayoutOverridden()).toBe(true);
+        vi.advanceTimersByTime(1_000);
+        expect(core.isLayoutOverridden()).toBe(false);
+      });
+
+      it.each([
+        ['another layout replaces them', () => core.changeLayout('557', { duration: 10 }), [557, 100]],
+        ['the schedule is resumed by hand', () => core.revertToSchedule(), [100]],
+        ['an overlay is pushed', () => core.overlayLayout('700', { duration: 10 }), []],
+      ])('should forget the queued layouts when %s', async (_, action, after) => {
+        await core.changeLayout('555', { duration: 30 });
+        await core.changeLayout('556', { duration: 30, changeMode: 'queue' });
+        await action();
+        expect(core._changeQueue).toEqual([]);
+        vi.advanceTimersByTime(300_000);
+        expect(screen.shown).toEqual([100, 555, ...after]);
+        expect(core.isLayoutOverridden()).toBe(false);
+      });
+    });
+
     it('should let a sync group wait for its layout', () => {
       const screen = createScreen();
       core.syncManager = { requestLayoutChange: vi.fn(() => Promise.resolve()), stop: vi.fn() };

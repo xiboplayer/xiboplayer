@@ -61,6 +61,10 @@ export class PlayerCore {
   pendingLayouts: Map<number, string[]>;
   setPendingLayout(layoutId: number, requiredMediaIds: string[]): void;
   isLayoutOverridden(): boolean;
+  /**
+   * duration: seconds that it stays, repeated if shorter; without it, one play.
+   * changeMode: 'replace' (default) or 'queue' (after the active pushed layout).
+   */
   changeLayout(layoutId: number | string, options?: { duration?: number; changeMode?: string }): Promise<void>;
   changeLayoutByCode(layoutCode: string): Promise<void>;
   overlayLayout(layoutId: number | string, options?: { duration?: number }): Promise<void>;

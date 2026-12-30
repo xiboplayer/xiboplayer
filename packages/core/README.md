@@ -123,8 +123,13 @@ core.on('offline-mode', (isOffline) => {
 ### Layout overrides (XMR)
 
 ```javascript
-// Change to a specific layout, auto-revert after duration
+// Change to a specific layout for 30 s; a shorter layout is repeated.
+// Without a duration it is played once. Then the schedule goes on.
 core.changeLayout(layoutId, { duration: 30 });
+
+// After the pushed layout that is active now; at once if there is none.
+// Without changeMode 'queue' it replaces the active one and the queued ones.
+core.changeLayout(layoutId, { duration: 30, changeMode: 'queue' });
 
 // Overlay: push a layout on top of current content
 core.overlayLayout(layoutId, { duration: 10 });
@@ -267,9 +272,9 @@ new PlayerCore({
 | `layoutNotReady(layoutId, { failed, onScreen })` | `void` | Requested layout cannot be shown: `onScreen` stays, or another one plays |
 | `layoutReady(layoutId)` | `void` | All files of a pending layout are here |
 | `isLayoutRequested(layoutId)` | `boolean` | Is it the last one asked for? Check it before showing a layout |
-| `changeLayout(layoutId, opts)` | `Promise<void>` | XMR: change layout with optional duration |
+| `changeLayout(layoutId, opts)` | `Promise<void>` | XMR: change layout, with optional `duration` and `changeMode` (`replace` or `queue`) |
 | `overlayLayout(layoutId, opts)` | `Promise<void>` | XMR: push overlay layout |
-| `revertToSchedule()` | `Promise<void>` | Exit layout override |
+| `revertToSchedule()` | `Promise<void>` | Exit layout override and forget the queued ones |
 | `reportLayoutFailure(id, reason)` | `void` | Report render failure; blacklist after 3 |
 | `reportLayoutSuccess(id)` | `void` | Clear failure counter |
 | `setSyncManager(syncManager)` | `void` | Attach SyncManager for multi-display |
