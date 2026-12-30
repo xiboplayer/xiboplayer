@@ -241,6 +241,7 @@ export class PlayerCore extends EventEmitter {
 
     // Guard: layout currently being prepared (async prepareAndRenderLayout in flight)
     this._preparingLayoutId = null;
+    this._requestedLayoutId = null; // the last one asked for; stays when its preparation ends
 
     // Cache analyzer for stale media detection and storage health
     this.cacheAnalyzer = this.cache ? new CacheAnalyzer(this.cache) : null;
@@ -496,9 +497,8 @@ export class PlayerCore extends EventEmitter {
         // before the async prepareAndRenderLayout completes.
         const next = this.getNextLayout();
         if (next) {
-          this._preparingLayoutId = next.layoutId;
           log.info(`${prefix}switching to layout ${next.layoutId}`);
-          this.emit(E.LAYOUT_PREPARE_REQUEST, next.layoutId);
+          this._requestLayout(next.layoutId);
         }
       } else {
         log.info(`${prefix}layout ${this._preparingLayoutId} already being prepared, skipping`);
@@ -984,11 +984,105 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
-   * Clear the preparing-layout guard.
-   * Called by platform layer when preparation is cancelled or skipped.
+   * Ask the platform to prepare a layout and show it. The guard is set before
+   * the event, so that a collection which runs meanwhile does not take another
+   * layout from the queue.
+   * @param {number} layoutId
    */
-  clearPreparingLayout() {
-    this._preparingLayoutId = null;
+  _requestLayout(layoutId) {
+    this._preparingLayoutId = layoutId;
+    this._requestedLayoutId = layoutId;
+    this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+  }
+
+  /**
+   * Is this the layout that was asked for last? The platform asks before it
+   * shows a layout: an earlier request that took longer must not replace a
+   * later one.
+   * @param {number} layoutId
+   * @returns {boolean}
+   */
+  isLayoutRequested(layoutId) {
+    return this._requestedLayoutId === layoutId;
+  }
+
+  /**
+   * Clear the preparing-layout guard.
+   * Called by platform layer when preparation ends, is cancelled or skipped.
+   * @param {number} [layoutId] - Only if this is the layout being prepared
+   */
+  clearPreparingLayout(layoutId) {
+    if (layoutId === undefined || layoutId === this._preparingLayoutId) this._preparingLayoutId = null;
+  }
+
+  /**
+   * The requested layout cannot be shown now (called by the platform layer).
+   * What is on screen stays there. If nothing is, the next layout that can be
+   * played gets the turn; if there is none, the last one shown is played again.
+   *
+   * This ends: after each call one more layout counts as not playable, and only
+   * playable ones are requested. When none is left, nothing is requested until
+   * a file arrives (layoutReady) or the next collection.
+   * @param {number} layoutId
+   * @param {Object} [state]
+   * @param {boolean} [state.failed] - It could not be built; else it waits for files
+   * @param {number|null} [state.onScreen] - The layout that is playing, if any
+   */
+  layoutNotReady(layoutId, { failed = false, onScreen = null } = {}) {
+    if (failed || !this.pendingLayouts.has(layoutId)) this._failedLayouts.add(layoutId);
+    if (!this.isLayoutRequested(layoutId)) return; // a later request decides
+    this.clearPreparingLayout(layoutId);
+
+    const entry = this._findInQueue(layoutId);
+    if (this.syncManager && entry && this.schedule.isSyncEvent(entry.layoutId)) {
+      log.info(`[Sync] Layout ${layoutId} is not ready, waiting for it`);
+      return;
+    }
+    this.currentLayoutId = onScreen;
+    if (onScreen) {
+      log.info(`Layout ${layoutId} is not ready, layout ${onScreen} stays`);
+      return;
+    }
+
+    const next = this.getNextLayout();
+    if (next && this._isPlayable(next.layoutId)) {
+      log.info(`Layout ${layoutId} is not ready, playing ${next.layoutId} instead`);
+      this._requestLayout(next.layoutId);
+    } else if (next && this._canReplayLast()) {
+      log.info(`Layout ${layoutId} is not ready, replaying ${this._lastShownLayoutId}`);
+      this._requestLayout(this._lastShownLayoutId);
+    } else {
+      log.info('No layout is ready, waiting for files');
+    }
+  }
+
+  /**
+   * The files of a layout that was pending are all here (called by the platform
+   * layer). A pushed layout is shown at once, a scheduled one when its turn
+   * comes, or now if the screen shows nothing or only a stand-in.
+   * @param {number} layoutId
+   */
+  layoutReady(layoutId) {
+    this.pendingLayouts.delete(layoutId);
+    this._failedLayouts.delete(layoutId);
+
+    const override = this._layoutOverride;
+    if (override && override.type !== 'overlay') {
+      if (override.layoutId === layoutId && this.currentLayoutId !== layoutId) {
+        log.info(`Pushed layout ${layoutId} is ready`);
+        this._requestLayout(layoutId);
+        return;
+      }
+      if (this.currentLayoutId === override.layoutId) return;
+    }
+    if (this._preparingLayoutId) return;
+    if (this.currentLayoutId && this._findInQueue(this.currentLayoutId)) return;
+
+    const next = this.getNextLayout();
+    if (next && next.layoutId !== this.currentLayoutId && this._isPlayable(next.layoutId)) {
+      log.info(`Layout ${layoutId} is ready, switching to ${next.layoutId}`);
+      this._requestLayout(next.layoutId);
+    }
   }
 
   /**
@@ -1039,6 +1133,17 @@ export class PlayerCore extends EventEmitter {
     return !this.pendingLayouts.has(layoutId)
       && !this._failedLayouts.has(layoutId)
       && !this.isLayoutBlacklisted(layoutId);
+  }
+
+  /** Is there a layout to show again when nothing else can be played? */
+  _canReplayLast() {
+    return this._lastShownLayoutId !== null && this._isPlayable(this._lastShownLayoutId);
+  }
+
+  /** The entry of the schedule queue for this layout, if it has one. */
+  _findInQueue(layoutId) {
+    const { queue } = this.schedule.getScheduleQueue(this._layoutDurations, this._queueOptions);
+    return queue.find(e => parseLayoutFile(e.layoutId) === layoutId);
   }
 
   /** The default layout of the schedule as { layoutId, layoutFile }, or null. */
@@ -1114,7 +1219,9 @@ export class PlayerCore extends EventEmitter {
   advanceToNextLayout() {
     // Don't cycle while another layout replaces the schedule (XMR changeLayout).
     // An overlay is shown on top: the schedule goes on underneath.
-    if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
+    // While the pushed layout waits for its files, the schedule goes on too.
+    const override = this._layoutOverride;
+    if (override && override.type !== 'overlay' && this._isPlayable(override.layoutId)) {
       log.info('Layout override active, not advancing schedule');
       return;
     }
@@ -1127,8 +1234,7 @@ export class PlayerCore extends EventEmitter {
         log.info(`No layouts in queue, replaying ${this.currentLayoutId} to avoid blank screen`);
         const replayId = this.currentLayoutId;
         this.currentLayoutId = null;
-        this._preparingLayoutId = replayId;
-        this.emit(E.LAYOUT_PREPARE_REQUEST, replayId);
+        this._requestLayout(replayId);
       } else {
         log.info('No layouts scheduled during advance');
         this.emit(E.NO_LAYOUTS_SCHEDULED);
@@ -1163,8 +1269,7 @@ export class PlayerCore extends EventEmitter {
         // Lead must render the layout itself (not just coordinate followers).
         // Emit layout-prepare-request so the renderer builds it, while
         // requestLayoutChange coordinates the show timing with followers.
-        this._preparingLayoutId = layoutId;
-        this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+        this._requestLayout(layoutId);
         this.syncManager.requestLayoutChange(layoutId).catch(err => {
           log.error('[Sync] Layout change failed:', err);
         });
@@ -1189,11 +1294,7 @@ export class PlayerCore extends EventEmitter {
     const pos = this.schedule.getQueuePosition();
     log.info(`Advancing to layout ${layoutId} (queue pos ${pos}/${queue.length})`);
 
-    // Set _preparingLayoutId BEFORE emitting to prevent collect() cycles
-    // from seeing both currentLayoutId=null and _preparingLayoutId=null
-    // and popping another layout from the queue (double-pop race).
-    this._preparingLayoutId = layoutId;
-    this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+    this._requestLayout(layoutId);
   }
 
   /**
@@ -1228,7 +1329,7 @@ export class PlayerCore extends EventEmitter {
     }
 
     log.info(`Going back to layout ${layoutId}`);
-    this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+    this._requestLayout(layoutId);
   }
 
   /**
@@ -1536,7 +1637,7 @@ export class PlayerCore extends EventEmitter {
     const changeMode = options?.changeMode || 'replace';
     this._layoutOverride = { layoutId: id, type: 'change', duration, changeMode };
     this.currentLayoutId = null; // Force re-render
-    this.emit(E.LAYOUT_PREPARE_REQUEST, id);
+    this._requestLayout(id);
     this._scheduleAutoRevert(id, duration, 'Layout override');
   }
 
@@ -1604,7 +1705,7 @@ export class PlayerCore extends EventEmitter {
     if (layoutFiles.length > 0) {
       const layoutFile = layoutFiles[0];
       const layoutId = parseLayoutFile(layoutFile);
-      this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+      this._requestLayout(layoutId);
     } else {
       this.emit(E.NO_LAYOUTS_SCHEDULED);
     }

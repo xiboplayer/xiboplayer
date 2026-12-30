@@ -1966,6 +1966,176 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('Layouts that wait for their files', () => {
+    const queueOf = (...ids) => {
+      mockSchedule._defaultQueue = ids.map(id => ({ layoutId: `${id}.xlf`, duration: 60 }));
+      mockSchedule._queuePosition = 0;
+    };
+    const collect = () => core._evaluateAndSwitchLayout([], '');
+
+    /**
+     * A platform that does what the core asks for, at once: the core must not
+     * depend on the time that a preparation takes.
+     */
+    function createScreen({ missing = [], broken = [] } = {}) {
+      const screen = {
+        missing: new Set(missing),
+        broken: new Set(broken),
+        running: null,
+        shown: [],
+        requests: [],
+        /** The layout reached its end */
+        end() {
+          this.running = null;
+          core.clearCurrentLayout();
+          core.advanceToNextLayout();
+        },
+        /** The last file of a layout arrived */
+        arrive(id) {
+          this.missing.delete(id);
+          core.layoutReady(id);
+        },
+      };
+      core.on('layout-prepare-request', (id) => {
+        screen.requests.push(id);
+        if (screen.requests.length > 100) throw new Error('endless loop');
+        const failed = screen.broken.has(id);
+        if (failed || screen.missing.has(id)) {
+          if (!failed) core.setPendingLayout(id, [`${id}.mp4`]);
+          core.layoutNotReady(id, { failed, onScreen: screen.running });
+          return;
+        }
+        screen.running = id;
+        screen.shown.push(id);
+        core.setCurrentLayout(id);
+      });
+      core.on('layout-expire-current', () => screen.end());
+      return screen;
+    }
+
+    beforeEach(() => {
+      queueOf(100, 200, 300);
+      mockSchedule.schedule = { default: '999.xlf' };
+    });
+
+    it('should start with the first layout that is ready', () => {
+      const screen = createScreen({ missing: [100, 200] });
+      collect();
+      expect(screen.shown).toEqual([300]);
+    });
+
+    it('should not loop when no layout is ready', () => {
+      const screen = createScreen({ missing: [100, 200, 300, 999] });
+      collect();
+      expect(screen.requests).toEqual([100, 200, 300, 999]); // each one once
+      expect(core.getCurrentLayoutId()).toBeNull();
+
+      collect(); // looks for the files of one of them again
+      expect(screen.requests).toHaveLength(5);
+      expect(screen.shown).toEqual([]);
+    });
+
+    it('should not loop when no layout can be built', () => {
+      const screen = createScreen({ broken: [100, 200, 300, 999] });
+      collect();
+      expect(screen.requests).toEqual([100, 200, 300, 999]);
+    });
+
+    it('should show the first layout that gets its files at once', () => {
+      const screen = createScreen({ missing: [100, 200, 300, 999] });
+      collect();
+      screen.arrive(200);
+      expect(screen.shown).toEqual([200]);
+      screen.arrive(300); // has to wait for its turn
+      expect(screen.shown).toEqual([200]);
+      screen.end();
+      expect(screen.shown).toEqual([200, 300]);
+    });
+
+    it('should repeat the last layout while the others wait', () => {
+      queueOf(100, 200);
+      const screen = createScreen({ missing: [200, 999] });
+      collect();
+      screen.end();
+      screen.end();
+      expect(screen.shown).toEqual([100, 100, 100]);
+      screen.arrive(200);
+      screen.end();
+      expect(screen.shown).toEqual([100, 100, 100, 200]);
+    });
+
+    it('should replace the default layout as soon as a scheduled one is ready', () => {
+      const screen = createScreen({ missing: [100, 200, 300] });
+      collect();
+      expect(screen.shown).toEqual([999]);
+      screen.arrive(200);
+      expect(screen.shown).toEqual([999, 200]);
+    });
+
+    it('should skip a layout that cannot be built', () => {
+      const screen = createScreen({ broken: [200] });
+      collect();
+      screen.end();
+      screen.end();
+      expect(screen.shown).toEqual([100, 300, 100]);
+    });
+
+    it('should wait when the only layout lost a file, and go on when it is back', () => {
+      queueOf(100);
+      mockSchedule.schedule = {};
+      const screen = createScreen();
+      collect();
+      screen.missing.add(100); // a video that cannot be played is downloaded again
+      core.setPendingLayout(100, ['100.mp4']);
+      screen.end();
+      expect(screen.requests).toEqual([100, 100]);
+      expect(core.getCurrentLayoutId()).toBeNull();
+      screen.arrive(100);
+      expect(screen.shown).toEqual([100, 100]);
+    });
+
+    it('should leave the screen alone while a pushed layout waits', async () => {
+      const screen = createScreen({ missing: [555] });
+      collect();
+      await core.changeLayout('555', { duration: 30 });
+      expect(screen.shown).toEqual([100]);
+      expect(core.getCurrentLayoutId()).toBe(100);
+      screen.end();
+      expect(screen.shown).toEqual([100, 200]); // the schedule goes on
+      screen.arrive(555);
+      expect(screen.shown).toEqual([100, 200, 555]);
+      core.cleanup();
+    });
+
+    it('should let a sync group wait for its layout', () => {
+      const screen = createScreen();
+      core.syncManager = { requestLayoutChange: vi.fn(() => Promise.resolve()), stop: vi.fn() };
+      mockSchedule.isSyncEvent.mockReturnValue(true);
+      core.setPendingLayout(100, ['100.mp4']);
+      core._requestedLayoutId = 100;
+      core.layoutNotReady(100);
+      expect(screen.requests).toEqual([]);
+    });
+
+    it('should not let an older request replace a newer one', () => {
+      const spy = createSpy();
+      core.on('layout-prepare-request', spy);
+      core._requestLayout(100);
+      core._requestLayout(200);
+      expect(core.isLayoutRequested(100)).toBe(false);
+      expect(core.isLayoutRequested(200)).toBe(true);
+
+      core.clearPreparingLayout(100); // the older one ends
+      expect(core._preparingLayoutId).toBe(200);
+      core.layoutNotReady(100);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(core._preparingLayoutId).toBe(200);
+
+      core.clearPreparingLayout(200);
+      expect(core._preparingLayoutId).toBeNull();
+    });
+  });
+
   describe('Geo-Location', () => {
     it('reportGeoLocation should update schedule location and emit event', () => {
       mockSchedule.setLocation = vi.fn();

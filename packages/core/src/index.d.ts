@@ -51,7 +51,10 @@ export class PlayerCore {
   advanceToPreviousLayout(): void;
   setCurrentLayout(layoutId: number): void;
   clearCurrentLayout(): void;
-  clearPreparingLayout(): void;
+  clearPreparingLayout(layoutId?: number): void;
+  isLayoutRequested(layoutId: number): boolean;
+  layoutNotReady(layoutId: number, state?: { failed?: boolean; onScreen?: number | null }): void;
+  layoutReady(layoutId: number): void;
   getCurrentLayoutId(): number | null;
   getLayoutDuration(layoutId: number | string): number | undefined;
   getPendingLayouts(): number[];

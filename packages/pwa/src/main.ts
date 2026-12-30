@@ -83,6 +83,7 @@ class PwaPlayer {
   private _pendingOverlays = new Set<number>(); // Overlay layouts that wait for their files
   private preparingLayoutId: number | null = null; // Guard against concurrent prepareLayout calls
   private _pendingRetryLayoutId: number | null = null; // Queued retry when check-pending-layout arrives during preparation
+  private _endedLayoutId: number | null = null; // Layout that reached its end; its last picture may still be on screen
   private _screenshotInterval: any = null;
   private _screenshotMethod: 'electron' | 'displayMedia' | 'html2canvas' | null = null;
   private _html2canvasMod: any = null;
@@ -701,12 +702,21 @@ class PwaPlayer {
     });
 
     this.core.on(E.LAYOUT_PREPARE_REQUEST, async (layoutId: number) => {
-      await this.prepareLayout(layoutId);
-      // Non-sync or no layout playing yet: show immediately.
-      // Sync transitions: onLayoutShow handles showing with stagger.
-      if (!this.syncManager || this.renderer.getCurrentLayoutId() === null) {
-        this.renderer.showLayout(layoutId);
+      const result = await this.prepareLayout(layoutId);
+      if (result === 'busy') return; // the preparation in progress gives the answer
+      if (result !== 'ready') {
+        this.core.layoutNotReady(layoutId, {
+          failed: result === 'failed',
+          onScreen: this.getRunningLayoutId(),
+        });
+        return;
       }
+      // Show it now, unless another layout was asked for meanwhile.
+      // Sync transitions: onLayoutShow handles showing with stagger.
+      const show = this.syncManager
+        ? this.renderer.getCurrentLayoutId() === null
+        : this.core.isLayoutRequested(layoutId);
+      if (show) this.renderer.showLayout(layoutId);
     });
 
     this.core.on(E.LAYOUT_ALREADY_PLAYING, (layoutId: number) => {
@@ -747,6 +757,7 @@ class PwaPlayer {
       } else if (this.preparingLayoutId) {
         this.updateStatus(`Downloading layout ${this.preparingLayoutId}...`);
       }
+      this.checkPendingLayouts().catch((err: any) => log.warn('Check of the pending layouts failed:', err));
 
       // Duration probing is handled by the debounced re-probe (3s after last
       // file cached) — avoids 404s from probing before downloads complete.
@@ -868,8 +879,7 @@ class PwaPlayer {
         await this.overlays.update();
         if (!this.scheduledLayoutIds.has(layoutId)) return;
       }
-      await this.prepareLayout(layoutId);
-      this.renderer.showLayout(layoutId);
+      await this.checkPendingLayout(layoutId);
     });
 
     // Navigate to widget (navWidget action via triggerCode from schedule-level actions)
@@ -1681,6 +1691,7 @@ class PwaPlayer {
     this._mediaStatusTimer = setTimeout(() => {
       this._mediaStatusTimer = null;
       this.checkTimelineMediaStatus().catch(() => {});
+      this.checkPendingLayouts().catch(() => {});
     }, 2000);
   }
 
@@ -1905,6 +1916,7 @@ class PwaPlayer {
   private setupRendererEventHandlers() {
     this.renderer.on('layoutStart', (layoutId: number, _layout: any) => {
       log.info('Layout started:', layoutId);
+      this._endedLayoutId = null;
       this.updateStatus(`Playing layout ${layoutId}`);
 
       this.core.setCurrentLayout(layoutId);
@@ -1939,6 +1951,7 @@ class PwaPlayer {
 
     this.renderer.on('layoutEnd', (layoutId: number) => {
       log.info('Layout ended:', layoutId);
+      this._endedLayoutId = layoutId;
 
       // Record play at END so maxPlaysPerHour doesn't interrupt the current play.
       // Previously recorded at layoutStart, which caused periodic collections to
@@ -1967,16 +1980,8 @@ class PwaPlayer {
       // Clear current layout to allow replay/advance
       this.core.clearCurrentLayout();
 
-      // If a new layout is already pending download, don't advance
-      // (avoids redundant XMDS calls and duplicate download requests)
-      const pending = this.core.getPendingLayouts()
-        .filter(id => this.scheduledLayoutIds.has(id) || !this._pendingOverlays.has(id));
-      if (pending.length > 0) {
-        log.info(`Layout ${pending[0]} pending download, skipping advance`);
-        return;
-      }
-
-      // Advance to the next layout in the schedule (round-robin cycling)
+      // Advance to the next layout in the schedule (round-robin cycling),
+      // past the ones that still wait for their files.
       // This avoids a full collect() cycle — just picks the next layout and renders it.
       // Periodic collect() cycles still run on the collection interval to sync with CMS.
       log.info('Layout cycle completed, advancing to next layout...');
@@ -2170,6 +2175,7 @@ class PwaPlayer {
     // Handle video playback errors — re-download only missing chunks
     this.renderer.on('videoError', async ({ storedAs }: any) => {
       if (!storedAs) return;
+      this._cachedMediaKeys.delete(storedAs);
       const storeKey = `${PLAYER_API.slice(1)}/media/file/${storedAs}`;
       try {
         const resp = await fetch(`/store/missing-chunks/${storeKey}`);
@@ -2233,19 +2239,87 @@ class PwaPlayer {
     return xlfXml;
   }
 
+  /** The layout that is playing; null if none is, or if it reached its end. */
+  private getRunningLayoutId(): number | null {
+    const layoutId = this.renderer.getCurrentLayoutId();
+    return layoutId && layoutId !== this._endedLayoutId ? layoutId : null;
+  }
+
   /**
-   * Prepare and render layout (Platform-specific logic)
+   * The XLF of a layout, if it and all its media are in the store.
+   * Else null, and the layout is marked as pending with the files it needs.
    */
-  private async prepareLayout(layoutId: number) {
-    // Same layout replay — use renderer's built-in replay path which
-    // re-emits layoutStart, restarts timer and widget cycling.
-    if (this.renderer.getCurrentLayoutId() === layoutId) {
-      log.debug(`Layout ${layoutId} replay`);
-      this.core.clearPreparingLayout();
-      // Renderer's same-layout replay path reuses existing DOM — XLF not re-parsed
-      await this.renderer.renderLayout('', layoutId);
+  private async loadLayoutFiles(layoutId: number): Promise<{ xlfXml: string; xlfDoc: Document } | null> {
+    const xlfBlob = await store.get(`${STORE_PREFIX}/layouts`, layoutId);
+    if (!xlfBlob) {
+      log.info('Layout not in cache yet, marking as pending:', layoutId);
+      // Use layoutId as required file (will trigger on layout file cached)
+      this.core.setPendingLayout(layoutId, [String(layoutId)]);
+      return null;
+    }
+
+    const xlfXml = await xlfBlob.text();
+    // Parse XLF once — reuse Document for media check and widget HTML fetch
+    const xlfDoc = new DOMParser().parseFromString(xlfXml, 'text/xml');
+    const { allMedia } = this.getMediaIds(xlfDoc);
+    if (await this.checkAllMediaCached(allMedia)) return { xlfXml, xlfDoc };
+
+    log.info(`Waiting for media to finish downloading for layout ${layoutId}`);
+    this.core.setPendingLayout(layoutId, allMedia);
+    // Its files come first in the download queue if it is the scheduled layout
+    // that waits longest, or one that was pushed. Not for every pending layout:
+    // when all come first, none does.
+    const longest = this.core.getPendingLayouts().find(id => this.scheduledLayoutIds.has(id));
+    if (longest === layoutId || !this.scheduledLayoutIds.has(layoutId)) {
+      downloadManager.prioritizeLayoutFiles(allMedia.map(String));
+    }
+    return null;
+  }
+
+  /** A file of a pending layout arrived: tell the core if it has them all now. */
+  private async checkPendingLayout(layoutId: number) {
+    if (this.syncManager) {
+      await this.prepareLayout(layoutId);
+      this.renderer.showLayout(layoutId);
       return;
     }
+    if (this.preparingLayoutId === layoutId) {
+      this._pendingRetryLayoutId = layoutId; // look again when that ends
+      return;
+    }
+    if (await this.loadLayoutFiles(layoutId)) this.core.layoutReady(layoutId);
+  }
+
+  /**
+   * Look at all pending layouts again, in case a file arrived without a notice
+   * (or before the store could show it). Sync groups wait for their lead.
+   */
+  private async checkPendingLayouts() {
+    if (this.syncManager) return;
+    for (const layoutId of this.core.getPendingLayouts()) {
+      if (!this._pendingOverlays.has(layoutId)) await this.checkPendingLayout(layoutId);
+    }
+  }
+
+  /**
+   * Prepare a layout to be shown (Platform-specific logic). The answer:
+   * ready   - it is in the renderer's pool, or plays again if it was on screen
+   * pending - files are missing
+   * failed  - it could not be built
+   * busy    - it is being prepared already
+   */
+  private async prepareLayout(layoutId: number): Promise<'ready' | 'pending' | 'failed' | 'busy'> {
+    // Same layout replay — use renderer's built-in replay path which
+    // re-emits layoutStart, restarts timer and widget cycling.
+    const replay = async () => {
+      log.debug(`Layout ${layoutId} replay`);
+      this.core.clearPreparingLayout(layoutId);
+      // Renderer's same-layout replay path reuses existing DOM — XLF not re-parsed
+      await this.renderer.renderLayout('', layoutId);
+      return 'ready' as const;
+    };
+    const isOnStage = () => this.renderer.getCurrentLayoutId() === layoutId;
+    if (isOnStage() && !this.core.getPendingLayouts().includes(layoutId)) return replay();
 
     // Guard: prevent concurrent preparations of the same layout.
     // Instead of dropping the event (which caused permanent stalls when the
@@ -2254,40 +2328,21 @@ class PwaPlayer {
     if (this.preparingLayoutId === layoutId) {
       log.debug(`Layout ${layoutId} preparation in progress, will retry after it completes`);
       this._pendingRetryLayoutId = layoutId;
-      return;
+      return 'busy';
     }
 
+    let ready = false;
     this.preparingLayoutId = layoutId;
     try {
-      // Get XLF from cache
-      const xlfBlob = await store.get(`${STORE_PREFIX}/layouts`, layoutId);
-      if (!xlfBlob) {
-        log.info('Layout not in cache yet, marking as pending:', layoutId);
-        // Mark layout as pending so when it downloads, we'll retry
-        // Use layoutId as required file (will trigger on layout file cached)
-        this.core.setPendingLayout(layoutId, [String(layoutId)]);
+      const files = await this.loadLayoutFiles(layoutId);
+      if (!files) {
         this.updateStatus(`Downloading layout ${layoutId}...`);
-        return;
+        return 'pending';
       }
-
-      const xlfXml = await xlfBlob.text();
-
-      // Parse XLF once — reuse Document for media check and widget HTML fetch
-      const xlfDoc = new DOMParser().parseFromString(xlfXml, 'text/xml');
-
-      // Check if all required media is cached
-      const { allMedia: requiredMedia } = this.getMediaIds(xlfDoc);
-      const allMediaCached = await this.checkAllMediaCached(requiredMedia);
-
-      if (!allMediaCached) {
-        // Reorder download queue: current layout's media first, hold others.
-        // All files (including all chunks) must complete before other layouts start.
-        downloadManager.prioritizeLayoutFiles(requiredMedia.map(String));
-
-        log.info(`Waiting for media to finish downloading for layout ${layoutId}`);
-        this.updateStatus(`Preparing layout ${layoutId}...`);
-        this.core.setPendingLayout(layoutId, requiredMedia);
-        return; // Keep playing current layout until media is ready
+      const { xlfXml, xlfDoc } = files;
+      if (isOnStage()) {
+        ready = true;
+        return await replay();
       }
 
       // Fetch widget HTML (skip if already preloaded — was fetched during preload)
@@ -2296,7 +2351,9 @@ class PwaPlayer {
       }
 
       // Preload layout into pool (hidden). Caller decides when to show.
-      await this.renderer.preloadLayout(xlfXml, layoutId);
+      if (!await this.renderer.preloadLayout(xlfXml, layoutId)) {
+        throw new Error('the renderer could not build it');
+      }
 
       // Clear pending status — layout prepared successfully, all media cached.
       // Without this, pendingLayouts keeps the layout marked as ⚠ missing
@@ -2304,6 +2361,8 @@ class PwaPlayer {
       this.core.pendingLayouts.delete(layoutId);
 
       log.info(`Layout ${layoutId} ready`);
+      ready = true;
+      return 'ready';
 
     } catch (error: any) {
       log.error('Failed to prepare layout:', layoutId, error);
@@ -2313,19 +2372,23 @@ class PwaPlayer {
       this.reportFault('LAYOUT_LOAD_FAILED', `Failed to prepare layout ${layoutId}: ${error?.message || error}`, {
         layoutId
       });
+      return 'failed';
     } finally {
-      this.preparingLayoutId = null;
-      this.core.clearPreparingLayout();
+      // Another layout may be in preparation by now: leave its guards alone
+      if (this.preparingLayoutId === layoutId) this.preparingLayoutId = null;
+      this.core.clearPreparingLayout(layoutId);
 
       // If another check-pending-layout arrived while we were preparing,
       // retry after a short delay to let the ContentStore settle.
       // This fixes the race where FILE_CACHED notification arrives before
       // the PUT to ContentStore is visible to HEAD requests.
-      const retryId = this._pendingRetryLayoutId;
-      this._pendingRetryLayoutId = null;
-      if (retryId !== null && retryId !== undefined && this.core.getCurrentLayoutId() !== retryId) {
-        log.debug(`Retrying preparation for layout ${retryId} after 500ms`);
-        setTimeout(() => this.prepareLayout(retryId), 500);
+      if (this._pendingRetryLayoutId === layoutId) {
+        this._pendingRetryLayoutId = null;
+        if (!ready) {
+          log.debug(`Checking layout ${layoutId} again in 500ms`);
+          setTimeout(() => this.checkPendingLayout(layoutId).catch((err: any) =>
+            log.warn(`Check of layout ${layoutId} failed:`, err)), 500);
+        }
       }
     }
   }
