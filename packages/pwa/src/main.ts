@@ -7,7 +7,7 @@
  * Platform layer handles UI, DOM manipulation, and platform-specific features.
  */
 
-import { RendererLite } from '@xiboplayer/renderer';
+import { isPlayerCommand, RendererLite } from '@xiboplayer/renderer';
 import { StoreClient, DownloadManager, BARRIER, md5Hex } from '@xiboplayer/cache';
 import { PlayerCore, CORE_EVENTS as E } from '@xiboplayer/core';
 import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
@@ -548,6 +548,11 @@ class PwaPlayer {
       this.statsCollector.setLocationProvider(() =>
         this.displaySettings.getSetting('recordGeoLocation') ? scheduleManager.playerLocation : null);
       log.info('Display settings manager initialized');
+
+      // The hours of the day parts are in the time zone of the display
+      this.displaySettings.on('settings-applied', () => {
+        this.renderer.setTimeZone(this.displaySettings.getTimeZone());
+      });
 
       // Size and position of the player from the display profile
       let appliedArea = '';
@@ -1323,6 +1328,7 @@ class PwaPlayer {
       fetchTimeoutMs: 10_000,
     });
     this._datasourceBridge = attachHostBridge(this.datasourceClient, window);
+    this.renderer.setDatasourceClient(this.datasourceClient); // For the items with xpMatch
 
     // Same-origin escape hatch: widgets hosted on a same-origin blob: URL
     // (default path for translator output) can access the client directly
@@ -2056,7 +2062,8 @@ class PwaPlayer {
           break;
 
         case 'command':
-          if (commandCode) {
+          // The renderer itself runs the commands for the player (xp:setState…)
+          if (commandCode && !isPlayerCommand(commandCode)) {
             this.core.executeCommand(commandCode);
           }
           break;

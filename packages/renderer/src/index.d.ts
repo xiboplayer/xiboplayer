@@ -26,6 +26,9 @@ export class LayoutPool {
   clear(): void;
 }
 
+/** Is this a command for the player itself (xp:setState…), not one defined in the CMS? */
+export function isPlayerCommand(code: string | null | undefined): boolean;
+
 export class RendererLite {
   constructor(config: RendererConfig, container: HTMLElement, options?: RendererOptions);
 
@@ -58,6 +61,11 @@ export class RendererLite {
   } | null): void;
   getStateStore(): unknown | null;
   reevaluateXpIf(): void;
+
+  /** Time zone in which the day parts of the design are read; null for the one of the computer. */
+  setTimeZone(timeZone: string | null): void;
+  /** DatasourceClient that gets the data for the items with `xpMatch`; null for none. */
+  setDatasourceClient(client: { subscribe(...args: any[]): () => void } | null): void;
 
   renderOverlay(xlfXml: string, layoutId: number, priority?: number): Promise<void>;
   stopOverlay(layoutId: number): void;

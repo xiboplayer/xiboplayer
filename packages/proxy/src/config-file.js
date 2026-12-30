@@ -64,8 +64,12 @@ export function writeConfigFile(filePath, config) {
   const text = JSON.stringify(config, null, 2);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   // One after the other, so that one of the two is always complete
-  for (const target of [filePath, backupPath(filePath)]) {
-    if (!holds(target, text)) writeAtomic(target, text);
+  if (!holds(filePath, text)) writeAtomic(filePath, text);
+  try {
+    if (!holds(backupPath(filePath), text)) writeAtomic(backupPath(filePath), text);
+  } catch (error) {
+    // The configuration is saved. An error here would tell the caller that it is not.
+    log.warn(`No copy of ${path.basename(filePath)}: ${error.message}`);
   }
 }
 

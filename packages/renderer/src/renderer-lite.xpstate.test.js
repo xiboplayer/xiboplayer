@@ -220,6 +220,22 @@ describe('RendererLite — SMIL State Track B (xpIf runtime gating)', () => {
       expect(el.dataset.xpIf).toBe('false');
     });
 
+    it.each([['airport', ['lights']], ['hotel', []]])('runs a command only when xpIf lets its widget show (%s)', async (kioskMode, expected) => {
+      renderer.setStateStore(new XpStateStore({ initialState: { kioskMode } }));
+      const run = [];
+      renderer.on('widgetCommand', ({ commandCode }) => run.push(commandCode));
+      await renderer.renderLayout(`
+        <layout width="1920" height="1080" duration="60">
+          <region id="r1" width="1920" height="1080" top="0" left="0">
+            <media id="m1" type="shellcommand" render="native" duration="10" xpIf="kioskMode = 'airport'">
+              <options><commandType>storedCommand</commandType><commandCode>lights</commandCode></options>
+            </media>
+          </region>
+        </layout>`, 104);
+      await vi.waitFor(() => expect(renderer.regions.get('r1').widgetElements.get('m1').dataset.xpIf).toBe(String(expected.length > 0)));
+      expect(run).toEqual(expected);
+    });
+
     it('emits xpIfReevaluated event for observers', async () => {
       const store = new XpStateStore({ initialState: { k: 1 } });
       renderer.setStateStore(store);

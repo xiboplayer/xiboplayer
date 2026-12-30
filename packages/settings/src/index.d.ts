@@ -5,6 +5,7 @@ export const VERSION: string;
 export interface DisplaySettingsData {
   collectInterval: number;
   displayName: string;
+  displayTimeZone: string | null;
   sizeX: number;
   sizeY: number;
   playerArea: { width: number; height: number; left: number; top: number };
@@ -29,6 +30,7 @@ export class DisplaySettings {
   applySettings(settings: Record<string, any>): { changed: string[]; settings: DisplaySettingsData };
   getCollectInterval(): number;
   getDisplayName(): string;
+  getTimeZone(): string | null;
   getDisplaySize(): { width: number; height: number };
   getPlayerArea(): { left: number; top: number; width: number; height: number } | null;
   isStatsEnabled(): boolean;

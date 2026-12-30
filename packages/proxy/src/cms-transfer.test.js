@@ -5,8 +5,10 @@
 // The CMS sends its players to another CMS: the local server lets the player
 // register there while it is still configured for the old one.
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import fs from 'fs';
 import http from 'http';
 import os from 'os';
+import path from 'path';
 import { createProxyApp } from './proxy.js';
 import { readNewCmsAddress } from './cms-transfer.js';
 
@@ -123,5 +125,35 @@ describe('/xmds-proxy during a CMS transfer', () => {
     expect((await post('/config', { cmsUrl: newCms.url, cmsKey: 'k2' })).status).toBe(200);
     expect(await registerAt(newCms.url)).toBe(200);
     expect(await registerAt(oldCms.url)).toBe(403);
+  });
+
+  it('stays with the old CMS when the configuration cannot be saved, and moves once it can', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cms-transfer-'));
+    try {
+      const configFilePath = path.join(dir, 'config', 'config.json');
+      fs.writeFileSync(path.join(dir, 'config'), ''); // a file where the folder should be
+      const app = createProxyApp({
+        pwaPath: os.tmpdir(), pwaConfig: { cmsUrl: oldCms.url, cmsKey: 'k' }, configFilePath, dataDir: path.join(dir, 'data'),
+      });
+      base = await listen(app);
+      const stores = () => fs.readdirSync(path.join(dir, 'data'), { recursive: true }).sort();
+      const before = stores();
+      oldCms.next = newCms.url;
+      await registerAt(oldCms.url);
+
+      const refused = await post('/config', { cmsUrl: newCms.url, cmsKey: 'k2' });
+      expect(refused.status).toBe(500);
+      expect(await refused.json()).toEqual({ error: 'config.json could not be written' });
+      expect(stores()).toEqual(before);
+      expect(await registerAt(oldCms.url)).toBe(200);
+      expect(await registerAt(newCms.url)).toBe(200);
+
+      fs.rmSync(path.join(dir, 'config'));
+      expect((await post('/config', { cmsUrl: newCms.url, cmsKey: 'k2' })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(configFilePath, 'utf8'))).toMatchObject({ cmsUrl: newCms.url, cmsKey: 'k2' });
+      expect(await registerAt(oldCms.url)).toBe(403);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

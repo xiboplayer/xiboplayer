@@ -46,7 +46,12 @@ import { createLogger, isDebug, PLAYER_API } from '@xiboplayer/utils';
 import { parseLayoutDuration } from '@xiboplayer/schedule';
 import { asBool, ExprOutOfScope, evalExpr, XpStateStore, parseXpStateInit } from '@xiboplayer/expr';
 import { LayoutPool } from './layout-pool.js';
+import { isCommand, PlayConditions } from './play-conditions.js';
 import { commandPlatform, readShellCommand } from './shell-command.js';
+import { isPlayerCommand, parseStateCommand } from './state-commands.js';
+
+/** Whether a background colour shows nothing: black, almost black or transparent */
+const isBlack = (color) => !color || /^(#0{3,8}|#(0[0-9a-f]){3}(ff)?|black|transparent)$/i.test(color.trim());
 
 /**
  * Transition utilities for widget animations
@@ -350,6 +355,10 @@ export class RendererLite {
     // at _showWidget time and hidden on a false result.
     this._stateStore = null;
     this._stateUnsubscribe = null;
+    this.setupXpStateDispatcher();
+
+    // Which items may play now (day parts and data)
+    this._conditions = new PlayConditions({ log: this.log, onCheck: () => this._recheckRegions() });
 
     // Layout preload pool (2-layout pool for instant transitions)
     this.layoutPool = new LayoutPool(2);
@@ -900,9 +909,9 @@ export class RendererLite {
     // legacy translator output keep working.
     //
     // xpIf is the runtime guard expression — evaluated at show time
-    // against the injected XpStateStore. xpDayPart / xpDatasource /
-    // xpJsonpath / xpMatch / xpBegin / xpEnd are captured for
-    // completeness (same-shape gates, handled by other subsystems).
+    // against the injected XpStateStore. xpDayPart and xpMatch (with
+    // xpDatasource and xpJsonpath) say when the item may play, see
+    // play-conditions.js. xpBegin / xpEnd are captured for completeness.
     // See xp-translation-matrix.md.
     const xpIf = options.xpIf ?? mediaEl.getAttribute('xpIf') ?? null;
     const xpDayPart = options.xpDayPart ?? mediaEl.getAttribute('xpDayPart') ?? null;
@@ -1231,10 +1240,6 @@ export class RendererLite {
     }
 
     this.setStateStore(store);
-    // TB3: wire action-trigger events to dispatch xp:setState/newState/delState
-    // commands against the store. This enables interactive kiosks (press 1 →
-    // set language, press 2 → toggle menu section, etc.).
-    this.setupXpStateDispatcher();
     this.log.info(
       `xp-state-init applied: widget=${init.widgetId} scope=${scope} keys=${Object.keys(initialState).length}`
     );
@@ -1404,46 +1409,30 @@ export class RendererLite {
   }
 
   /**
-   * TB3: dispatch xp:* state commands from action-trigger events.
-   * Called once during setup; listens for commandCode prefixed with
-   * xp:setState / xp:newState / xp:delState and routes to XpStateStore.
-   *
-   * commandCode format: "xp:setState:ref:valueExpr"
-   *   e.g. "xp:setState:kiosk/language:'en'"
+   * Change the state when a touch or a key asks for it (see state-commands.js).
+   * Called once, by the constructor: the store of each layout is looked up at
+   * the time of the action.
    */
   setupXpStateDispatcher() {
-    this.on('action-trigger', (event) => {
-      const store = this.getStateStore && this.getStateStore();
-      if (!store || !event.commandCode) return;
-      const code = event.commandCode;
-      if (code.startsWith('xp:setState:')) {
-        const rest = code.substring('xp:setState:'.length);
-        const colonIdx = rest.indexOf(':');
-        if (colonIdx > 0) {
-          const ref = rest.substring(0, colonIdx);
-          const value = rest.substring(colonIdx + 1);
-          store.set(ref, value);
-          this.log.info(`xp:setState ${ref} = ${value}`);
-        }
-      } else if (code.startsWith('xp:delState:')) {
-        const ref = code.substring('xp:delState:'.length);
-        if (ref) {
-          store.delete(ref);
-          this.log.info(`xp:delState ${ref}`);
-        }
-      }
-      // xp:newState is equivalent to setState (creates if missing)
-      else if (code.startsWith('xp:newState:')) {
-        const rest = code.substring('xp:newState:'.length);
-        const colonIdx = rest.indexOf(':');
-        if (colonIdx > 0) {
-          const ref = rest.substring(0, colonIdx);
-          const value = rest.substring(colonIdx + 1);
-          store.set(ref, value);
-          this.log.info(`xp:newState ${ref} = ${value}`);
-        }
-      }
+    this.on('action-trigger', ({ commandCode }) => {
+      if (isPlayerCommand(commandCode)) this._runStateCommand(commandCode);
     });
+  }
+
+  _runStateCommand(commandCode) {
+    const command = parseStateCommand(commandCode);
+    if (!command) {
+      this.log.warn(`Command not understood: ${commandCode}`);
+      return;
+    }
+    const store = this.getStateStore();
+    if (!store) {
+      this.log.warn(`No state to change in this layout: ${commandCode}`);
+      return;
+    }
+    if (command.isDelete) store.delete(command.name);
+    else store.set(command.name, command.value);
+    this.log.info(`State changed: ${commandCode}`);
   }
 
   /** Remove all action listeners (touch + keyboard) */
@@ -1619,9 +1608,11 @@ export class RendererLite {
 
       this.stopWidget(regionId, region.currentIndex);
       region.currentIndex = widgetIndex;
+      region.isEmpty = false;
       this.renderWidget(regionId, widgetIndex);
 
       if (region.widgets.length > 1) {
+        region.isChosen = true; // Plays its time, whatever its conditions say
         const widget = region.widgets[widgetIndex];
         const duration = widget.duration * 1000;
         region.timer = setTimeout(() => {
@@ -1662,7 +1653,8 @@ export class RendererLite {
     const region = regionId ? this.regions.get(regionId) : this.regions.values().next().value;
     if (!region || region.widgets.length <= 1) return;
 
-    const nextIndex = (region.currentIndex + 1) % region.widgets.length;
+    const nextIndex = this._fittingIndex(region, region.currentIndex + 1);
+    if (nextIndex === -1) return;
     const targetWidget = region.widgets[nextIndex];
     this.log.info(`nextWidget → index ${nextIndex} (widget ${targetWidget.id})`);
     this.navigateToWidget(targetWidget.id);
@@ -1676,7 +1668,8 @@ export class RendererLite {
     const region = regionId ? this.regions.get(regionId) : this.regions.values().next().value;
     if (!region || region.widgets.length <= 1) return;
 
-    const prevIndex = (region.currentIndex - 1 + region.widgets.length) % region.widgets.length;
+    const prevIndex = this._fittingIndex(region, region.currentIndex - 1, -1);
+    if (prevIndex === -1) return;
     const targetWidget = region.widgets[prevIndex];
     this.log.info(`previousWidget → index ${prevIndex} (widget ${targetWidget.id})`);
     this.navigateToWidget(targetWidget.id);
@@ -2178,7 +2171,7 @@ export class RendererLite {
     // Collect readiness promises for each region's first (current) widget
     const readyPromises = [];
     for (const [regionId, region] of this.regions) {
-      if (region.widgets.length === 0 || region.isDrawer) continue;
+      if (region.widgets.length === 0 || region.isDrawer || region.isEmpty) continue;
       const widget = region.widgets[region.currentIndex || 0];
       const element = region.widgetElements.get(widget.id);
       if (element) {
@@ -2309,15 +2302,7 @@ export class RendererLite {
     // Cancel fill:forwards animations first — they override inline styles
     if (!region.isCanvas) {
       for (const [widgetId, widgetEl] of region.widgetElements) {
-        if (widgetId !== widget.id) {
-          widgetEl.getAnimations?.().forEach(a => a.cancel());
-          widgetEl.style.visibility = 'hidden';
-          widgetEl.style.opacity = '0';
-          // Clear the active marker on widgets we're hiding — otherwise
-          // reevaluateXpIf() might resurrect them on the next state
-          // change. Only the widget being shown this cycle is active.
-          if (widgetEl.dataset) widgetEl.dataset.xpIfActive = '0';
-        }
+        if (widgetId !== widget.id) this._hideElement(widgetEl);
       }
     }
 
@@ -2357,6 +2342,18 @@ export class RendererLite {
     this._startAudioOverlays(widget);
 
     return widget;
+  }
+
+  /** Take a widget element off the screen at once */
+  _hideElement(widgetEl) {
+    if (!widgetEl) return; // Could not be created
+    widgetEl.getAnimations?.().forEach(a => a.cancel());
+    widgetEl.style.visibility = 'hidden';
+    widgetEl.style.opacity = '0';
+    // Clear the active marker on widgets we're hiding — otherwise
+    // reevaluateXpIf() might resurrect them on the next state
+    // change. Only the widget being shown this cycle is active.
+    if (widgetEl.dataset) widgetEl.dataset.xpIfActive = '0';
   }
 
   /**
@@ -2637,6 +2634,9 @@ export class RendererLite {
   _startRegionCycle(region, regionId, showFn, hideFn, onCycleComplete) {
     if (!region || region.widgets.length === 0) return;
 
+    region.cycle = { regionId, showFn, hideFn, onCycleComplete };
+    if (!this._findFirstItem(region)) return; // Nothing to show for now
+
     // Canvas regions: render ALL widgets simultaneously (stacked), no cycling.
     // Duration = max widget duration; region completes when the longest widget expires.
     if (region.isCanvas) {
@@ -2656,7 +2656,7 @@ export class RendererLite {
 
       showFn(regionId, widgetIndex);
 
-      const duration = widget.duration * 1000;
+      const duration = this._turnDuration(region, widget);
       this.log.info(`Region ${regionId} widget ${widget.id} (${widget.type}) playing for ${widget.duration}s (useDuration=${widget.useDuration}, index ${widgetIndex}/${region.widgets.length})`);
       region.timer = setTimeout(() => {
         this._handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext);
@@ -2664,6 +2664,15 @@ export class RendererLite {
     };
 
     playNext();
+  }
+
+  /**
+   * How long an item has its turn, in ms. When no item that may play has a duration, they
+   * would start again at once and without end: then each turn lasts a second.
+   */
+  _turnDuration(region, widget) {
+    const lasts = ({ duration }, index) => duration > 0 && (region.fitting?.has(index) ?? true);
+    return (region.widgets.some(lasts) ? widget.duration : Math.max(widget.duration, 1)) * 1000;
   }
 
   /**
@@ -2676,13 +2685,19 @@ export class RendererLite {
    * @param {Function} onCycleComplete - Callback when region completes
    */
   _startCanvasRegion(region, regionId, showFn, onCycleComplete) {
-    // Show all widgets at once
-    for (let i = 0; i < region.widgets.length; i++) {
-      showFn(regionId, i);
-    }
+    // Show all widgets at once, except those that must not play now
+    const shown = [];
+    region.widgets.forEach((widget, i) => {
+      if (region.fitting?.has(i) ?? true) {
+        shown.push(i);
+        showFn(regionId, i);
+      } else {
+        this._hideElement(region.widgetElements.get(widget.id));
+      }
+    });
 
     // Mark region as complete after max widget duration
-    const maxDuration = Math.max(...region.widgets.map(w => w.duration)) * 1000;
+    const maxDuration = Math.max(...shown.map((i) => region.widgets[i].duration)) * 1000;
     if (maxDuration > 0) {
       region.timer = setTimeout(() => {
         if (!region.complete) {
@@ -2701,6 +2716,23 @@ export class RendererLite {
    * Handle widget cycle end — shared logic for timer-based and event-based cycling
    */
   _handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext) {
+    // A command left alone by the conditions of the other items keeps its turn, as it does when it is
+    // the only item of a region. Another turn would run it again.
+    if (isCommand(widget) && region.fitting) {
+      this._updateFitting(region);
+      if (this._fittingIndex(region, widgetIndex + 1) === widgetIndex) {
+        if (!region.complete) {
+          region.complete = true;
+          onCycleComplete?.();
+        }
+        if (this.layoutEndEmitted) return;
+        region.timer = setTimeout(() => {
+          this._handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext);
+        }, this._turnDuration(region, widget));
+        return;
+      }
+    }
+
     // Emit widgetAction if widget has a webhook URL configured
     if (widget.webhookUrl) {
       this.emit('widgetAction', {
@@ -2714,8 +2746,13 @@ export class RendererLite {
 
     hideFn(regionId, widgetIndex);
 
-    const nextIndex = (region.currentIndex + 1) % region.widgets.length;
-    if (nextIndex === 0 && !region.complete) {
+    this._updateFitting(region);
+    const nextIndex = this._fittingIndex(region, region.currentIndex + 1);
+    if (nextIndex === -1) {
+      this._emptyRegion(region);
+      return;
+    }
+    if (nextIndex <= region.currentIndex && !region.complete) {
       region.complete = true;
       onCycleComplete?.();
     }
@@ -2733,6 +2770,141 @@ export class RendererLite {
 
     region.currentIndex = nextIndex;
     playNext();
+  }
+
+  // ── Items with conditions (day parts and data) ───────────────────
+
+  /**
+   * Set the time zone in which the hours of the day parts are read.
+   * @param {string|null} timeZone - IANA name; null for the one of the computer
+   */
+  setTimeZone(timeZone) {
+    this._conditions.setTimeZone(timeZone);
+  }
+
+  /**
+   * Set the client that gets the data for the items with `xpMatch`.
+   * @param {{subscribe: Function}|null} client - DatasourceClient, or null for none
+   */
+  setDatasourceClient(client) {
+    this._conditions.setClient(client);
+  }
+
+  /** End the subscriptions to data that no playing region needs any more */
+  _releaseSources() {
+    this._conditions.keepSources(this._playingRegions().flatMap((region) => region.widgets));
+  }
+
+  /** The regions of the layout and of all overlays */
+  _playingRegions() {
+    const overlays = [...this.activeOverlays.values()];
+    return [this, ...overlays].flatMap(({ regions }) => [...regions.values()]);
+  }
+
+  /** Update region.fitting: the indexes that may play now, or null when all of them may */
+  _updateFitting(region) {
+    if (region.isDrawer || !this._conditions.apply(region.widgets)) {
+      region.fitting = null;
+      return;
+    }
+    const { widgets, currentIndex } = region;
+    region.fitting = this._conditions.fitting(widgets, currentIndex);
+    if (region.fitting.size === 0 && this._mustNotBeEmpty(region)) {
+      region.fitting = this._conditions.lastToEnd(widgets, currentIndex);
+    }
+    if (this._conditions.dependOnTime(widgets)) this._conditions.watch();
+  }
+
+  /**
+   * An empty region shows the background of the layout. That is not good when
+   * the background is black, or when no other region shows anything: then the
+   * part that ended last stays. Overlays may be empty, the layout is below them.
+   */
+  _mustNotBeEmpty(region) {
+    const regions = [...this.regions.values()].filter((r) => !r.isDrawer && r.widgets.length > 0);
+    if (!regions.includes(region)) return false;
+    if (!this.currentLayout?.background && isBlack(this.currentLayout?.bgcolor)) return true;
+    const showsAny = (r) => [...this._conditions.fitting(r.widgets)].some((index) => !isCommand(r.widgets[index]));
+    if (regions.some(showsAny)) return false;
+    const since = regions.map((r) => this._conditions.sinceEnd(r.widgets));
+    return this._conditions.sinceEnd(region.widgets) === Math.min(...since);
+  }
+
+  /** First index that may play, from the given one on (step 1) or back (step -1); -1 for none */
+  _fittingIndex(region, from, step = 1) {
+    const count = region.widgets.length;
+    for (let i = 0; i < count; i++) {
+      const index = (((from + i * step) % count) + count) % count;
+      if (region.fitting?.has(index) ?? true) return index;
+    }
+    return -1;
+  }
+
+  /** Move a region that starts to its first item that may play. Returns false if there is none. */
+  _findFirstItem(region) {
+    this._updateFitting(region);
+    region.isChosen = false;
+    const index = this._fittingIndex(region, region.currentIndex);
+    if (index === -1) {
+      this._emptyRegion(region);
+      return false;
+    }
+    region.isEmpty = false;
+    region.currentIndex = index;
+    return true;
+  }
+
+  /** Nothing may play now: take the region off the screen until something may */
+  _emptyRegion(region) {
+    region.isEmpty = true;
+    for (const element of region.widgetElements.values()) this._hideElement(element);
+    if (!region.complete) {
+      region.complete = true;
+      region.cycle.onCycleComplete?.();
+    }
+  }
+
+  /**
+   * Look again at the conditions of all the regions that play.
+   * @returns {boolean} Whether any region has items with a day part
+   */
+  _recheckRegions() {
+    const main = new Set(this.regions.values());
+    const isMainPlaying = !this._paused && !this.layoutEndEmitted;
+    const regions = this._playingRegions();
+    for (const region of regions) {
+      if (isMainPlaying || !main.has(region)) this._recheckRegion(region);
+    }
+    return regions.some((region) => region.fitting && this._conditions.dependOnTime(region.widgets));
+  }
+
+  /** Take off at once the item that must not play any more; leave alone the one that still may */
+  _recheckRegion(region) {
+    if (!region.cycle || region.isChosen) return;
+    const before = region.fitting;
+    this._updateFitting(region);
+    if (!before || !region.fitting) return;
+
+    const { regionId, showFn, hideFn, onCycleComplete } = region.cycle;
+    if (region.isCanvas) {
+      region.widgets.forEach((widget, index) => {
+        if (before.has(index) === region.fitting.has(index)) return;
+        if (region.fitting.has(index)) {
+          showFn(regionId, index);
+        } else {
+          hideFn(regionId, index);
+          this._hideElement(region.widgetElements.get(widget.id));
+        }
+      });
+      return;
+    }
+    const isRight = region.isEmpty ? region.fitting.size === 0 : region.fitting.has(region.currentIndex);
+    if (isRight) return;
+
+    clearTimeout(region.timer);
+    region.timer = null;
+    if (!region.isEmpty) hideFn(regionId, region.currentIndex);
+    this._startRegionCycle(region, regionId, showFn, hideFn, onCycleComplete);
   }
 
   async renderWidget(regionId, widgetIndex) {
@@ -3345,12 +3517,13 @@ export class RendererLite {
   }
 
   /**
-   * Ask the player to run the commands of a widget that starts
+   * Ask the player to run the commands of a widget that starts, unless its `xpIf` hides it
    * @param {Object} widget
    * @param {string} regionId
    * @param {number} layoutId - The layout, or overlay, that holds the widget
    */
   _runWidgetCommands(widget, regionId, layoutId) {
+    if (!this._evaluateXpIf(widget)) return;
     for (const { commandCode, commandString } of widget.commands || []) {
       this.emit('widgetCommand', { commandCode, commandString, widgetId: widget.id, regionId, layoutId });
     }
@@ -3918,6 +4091,7 @@ export class RendererLite {
     this.currentLayout = preloaded.layout;
     this.currentLayoutId = layoutId;
     this.regions = preloaded.regions;
+    this._releaseSources();
 
     // SMIL State Track B — apply xp-state-init on layout activation
     // (parity with the non-preload path in renderLayout). Preloaded
@@ -4232,6 +4406,7 @@ export class RendererLite {
     }
 
     this.regions.clear();
+    this._releaseSources();
 
     // Emit LAST — re-entrant renderLayout() sees currentLayout=null,
     // so stopCurrentLayout() returns early. No cascade.
@@ -4462,6 +4637,7 @@ export class RendererLite {
 
     // Remove from active overlays
     this.activeOverlays.delete(layoutId);
+    this._releaseSources();
 
     // Emit overlay end event
     this.emit('overlayEnd', layoutId);
@@ -4553,6 +4729,7 @@ export class RendererLite {
   cleanup() {
     this.stopAllOverlays();
     this.stopCurrentLayout();
+    this._conditions.stop();
     this._startedWidgets.clear();
 
     // Clean up any remaining audio overlays

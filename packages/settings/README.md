@@ -85,6 +85,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 |-----|------|---------|-------------|
 | `collectInterval` | number | 300 | CMS polling interval (seconds, min 60, max 86400) |
 | `displayName` | string | 'Unknown Display' | Human-readable display name |
+| `displayTimeZone` | string | null | Time zone of the display (IANA name); null = the one of the computer |
 | `sizeX` / `sizeY` | number | 1920 / 1080 | Display resolution |
 | `statsEnabled` | boolean | false | Enable proof-of-play tracking |
 | `aggregationLevel` | string | 'Individual' | Stats mode: 'Individual' or 'Aggregate' |
@@ -119,6 +120,7 @@ Extends EventEmitter -- supports `on()`, `off()`, `emit()`.
 | `applySettings(raw)` | `{ changed, settings }` | Parse and apply CMS settings |
 | `getCollectInterval()` | `number` | Collection interval in seconds |
 | `getDisplayName()` | `string` | Display name |
+| `getTimeZone()` | `string \| null` | Time zone of the display |
 | `getDisplaySize()` | `{ width, height }` | Display resolution |
 | `isStatsEnabled()` | `boolean` | Stats enabled flag |
 | `getAllSettings()` | `Object` | All settings (copy) |
