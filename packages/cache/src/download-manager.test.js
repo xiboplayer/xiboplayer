@@ -1515,3 +1515,72 @@ describe('LayoutTaskBuilder', () => {
     });
   });
 });
+
+describe('DownloadQueue: files at the same time', () => {
+  /** A queue whose tasks stay in flight until they are finished by hand */
+  function heldQueue(maxFiles) {
+    const queue = new DownloadQueue({ concurrency: 6, chunksPerFile: 2 });
+    const started = [];
+    if (maxFiles !== undefined) queue.setMaxFiles(maxFiles);
+    const file = (id) => ({ _runningCount: 0, fileInfo: { id, type: 'media' }, onTaskComplete: async () => {} });
+    const task = (parent, chunkIndex) => {
+      const t = {
+        _parentFile: parent, fileInfo: parent.fileInfo, chunkIndex, _priority: PRIORITY.normal, _typeConfig: {},
+        start() {
+          started.push(`${parent.fileInfo.id}:${chunkIndex}`);
+          t.state = 'downloading';
+          return new Promise((resolve) => { t.finish = resolve; });
+        },
+      };
+      return t;
+    };
+    return { queue, started, file, task };
+  }
+
+  it('has no limit of files by default', () => {
+    const { queue, started, file, task } = heldQueue();
+    queue.enqueueOrderedTasks(['a', 'b', 'c'].map(id => task(file(id), 0)));
+    expect(started).toEqual(['a:0', 'b:0', 'c:0']);
+  });
+
+  it('downloads no more files at once than allowed, each with its parallel chunks', async () => {
+    const { queue, started, file, task } = heldQueue(2);
+    const [a, b, c] = ['a', 'b', 'c'].map(file);
+    const tasks = [task(a, 0), task(a, 1), task(b, 0), task(c, 0), task(b, 1)];
+    queue.enqueueOrderedTasks(tasks);
+    expect(started).toEqual(['a:0', 'a:1', 'b:0', 'b:1']);
+
+    tasks[0].finish();
+    await vi.waitFor(() => expect(queue.running).toBe(3));
+    expect(started).not.toContain('c:0');
+
+    tasks[1].finish();
+    await vi.waitFor(() => expect(started).toContain('c:0'));
+  });
+
+  it('does not hold back a chunk that a playing video is waiting for', () => {
+    const { queue, started, file, task } = heldQueue(1);
+    const [a, b] = ['a', 'b'].map(file);
+    queue.active.set('media/b', b);
+    queue.enqueueOrderedTasks([task(a, 0), task(b, 3)]);
+    expect(started).toEqual(['a:0']);
+    queue.urgentChunk('media', 'b', 3);
+    expect(started).toEqual(['a:0', 'b:3']);
+  });
+
+  it('starts waiting files when the limit is raised or removed', () => {
+    const { queue, started, file, task } = heldQueue(1);
+    queue.enqueueOrderedTasks(['a', 'b', 'c'].map(id => task(file(id), 0)));
+    expect(started).toEqual(['a:0']);
+    queue.setMaxFiles(2);
+    expect(started).toEqual(['a:0', 'b:0']);
+    queue.setMaxFiles(null);
+    expect(started).toEqual(['a:0', 'b:0', 'c:0']);
+  });
+
+  it('is set through DownloadManager', () => {
+    const dm = new DownloadManager();
+    dm.setMaxFiles(3);
+    expect(dm.queue.maxFiles).toBe(3);
+  });
+});

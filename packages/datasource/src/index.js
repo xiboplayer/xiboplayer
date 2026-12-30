@@ -10,3 +10,5 @@ export {
   attachHostBridge,
   DATASOURCE_MSG_TYPE,
 } from './widget-preamble.js';
+export { runConnectorScript } from './connector-frame.js';
+export { connectorRequest } from './connector-request.js';

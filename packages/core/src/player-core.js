@@ -127,15 +127,16 @@ function hasLocalServer() {
  * Send an HTTP command to its device. CORS keeps a page from reaching most devices,
  * so the local server does it, if there is one: it only sends commands of the CMS.
  * @param {string} commandString - As received from the CMS
+ * @param {number} [layoutId] - The layout that holds it, if it is not a command of the display
  * @returns {Promise<number>} HTTP status given by the device
  */
-async function sendHttpCommand(commandString) {
+async function sendHttpCommand(commandString, layoutId) {
   const { url, options } = parseHttpCommand(commandString);
   if (hasLocalServer()) {
     const relay = await fetch('/http-command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commandString }),
+      body: JSON.stringify({ commandString, layoutId }),
       signal: AbortSignal.timeout(15000), // the server waits 10s for the device
     });
     if (relay.status !== 404) { // 404: a server without this route
@@ -167,6 +168,8 @@ export class PlayerCore extends EventEmitter {
 
     // Data connectors manager (real-time data for widgets)
     this.dataConnectorManager = new DataConnectorManager();
+    this.dataConnectorManager.on('criteria', updates => this.updateCriteria(updates));
+    this._dataConnectorTimer = null; // until the next one starts or ends
 
     // Discover LAN IP early (async, non-blocking)
     discoverLanIp().then((ip) => {
@@ -457,6 +460,7 @@ export class PlayerCore extends EventEmitter {
    */
   _evaluateAndSwitchLayout(layoutFiles, context) {
     const prefix = context ? `${context}: ` : '';
+    this.updateDataConnectors();
 
     // Use the queue (not raw layoutFiles) for play/expire decisions.
     // The queue has all constraints baked in (maxPlaysPerHour, priorities, dayparting).
@@ -837,12 +841,11 @@ export class PlayerCore extends EventEmitter {
 
   /**
    * Apply a new schedule from CMS — emit event, update schedule manager,
-   * refresh data connectors, and cache offline.
+   * and cache offline.
    */
   _applyNewSchedule(schedule) {
     this.emit(E.SCHEDULE_RECEIVED, schedule);
     this.schedule.setSchedule(schedule);
-    this.updateDataConnectors();
     this._offlineSave('schedule', schedule);
   }
 
@@ -1639,7 +1642,7 @@ export class PlayerCore extends EventEmitter {
     // Only HTTP commands are possible in a browser
     if (commandString.startsWith('http|')) {
       try {
-        const status = await sendHttpCommand(commandString);
+        const status = await sendHttpCommand(commandString, command.layoutId);
         // The validation string is a regular expression for the output: here, the status
         const success = command.validationString
           ? new RegExp(command.validationString).test(String(status))
@@ -1806,21 +1809,16 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
-   * Update data connectors from current schedule
-   * Reconfigures and restarts polling when schedule changes.
+   * Run the data connectors scheduled now, and check again when that changes.
    */
   updateDataConnectors() {
-    const connectors = this.schedule.getDataConnectors();
+    this.dataConnectorManager.setConnectors(this.schedule.getDataConnectors());
 
-    if (connectors.length > 0) {
-      log.info(`Configuring ${connectors.length} data connector(s)`);
-    }
-
-    this.dataConnectorManager.setConnectors(connectors);
-
-    if (connectors.length > 0) {
-      this.dataConnectorManager.startPolling();
-      this.emit('data-connectors-started', connectors.length);
+    clearTimeout(this._dataConnectorTimer);
+    const next = this.schedule.getNextDataConnectorChange?.();
+    if (next) {
+      const wait = Math.min(next.getTime() - Date.now() + 1000, 2 ** 31 - 1);
+      this._dataConnectorTimer = setTimeout(() => this.updateDataConnectors(), wait);
     }
   }
 
@@ -2159,7 +2157,7 @@ export class PlayerCore extends EventEmitter {
       this.syncManager = null;
     }
 
-    // Stop data connector polling
+    clearTimeout(this._dataConnectorTimer);
     this.dataConnectorManager.cleanup();
 
     // Emit cleanup-complete before removing listeners

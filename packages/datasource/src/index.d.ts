@@ -68,3 +68,33 @@ export interface HostBridge {
 export function attachHostBridge(client: DatasourceClient, targetWindow?: Window): HostBridge;
 
 export const DATASOURCE_MSG_TYPE: string;
+
+/** What a data connector script can use. setData throws if the data is refused. */
+export interface ConnectorHost {
+  setData(dataKey: string, data: any): void;
+  notify(dataKey: string): void;
+  setCriteria(metric: string, value: string | null, ttl: number): void;
+  request(request: ConnectorRequest): Promise<{ status: number; body: string }>;
+  log(level: 'info' | 'error', text: string): void;
+}
+
+export interface ConnectorRequest {
+  url: string;
+  type?: string;
+  headers?: Array<{ key: string; value: string }> | Record<string, string>;
+  data?: any;
+}
+
+export function runConnectorScript(options: {
+  script: string;
+  dataSetId: string;
+  params: string;
+  tags?: Record<string, string>;
+  host: ConnectorHost;
+  parent?: HTMLElement;
+}): { stop(): void };
+
+export function connectorRequest(
+  request: ConnectorRequest,
+  options: { script: string; fetch?: typeof fetch; page?: string },
+): Promise<{ status: number; body: string }>;

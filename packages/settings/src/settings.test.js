@@ -598,3 +598,88 @@ describe('DisplaySettings player area', () => {
     expect(new DisplaySettings().settings.sizeX).toBe(1920);
   });
 });
+
+describe('DisplaySettings CMS profile', () => {
+  let settings;
+
+  beforeEach(() => {
+    settings = new DisplaySettings();
+  });
+
+  describe('concurrent downloads', () => {
+    it('leaves the choice to the player when the CMS sends nothing', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBeNull();
+      settings.applySettings({ maxConcurrentDownloads: '' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBeNull();
+    });
+
+    it('takes the number, also with the capital letter of Windows profiles', () => {
+      settings.applySettings({ maxConcurrentDownloads: '2' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(2);
+      settings.applySettings({ MaxConcurrentDownloads: '4' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(4);
+    });
+
+    it('never goes below one', () => {
+      settings.applySettings({ maxConcurrentDownloads: '0' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(1);
+      settings.applySettings({ maxConcurrentDownloads: '-3' });
+      expect(settings.getSetting('maxConcurrentDownloads')).toBe(1);
+    });
+  });
+
+  describe('screenshot size', () => {
+    it('is the size of the screen when not set, empty or 0', () => {
+      for (const screenShotSize of [undefined, '', '0']) {
+        settings.applySettings({ screenShotSize });
+        expect(settings.getSetting('screenshotSize')).toBe(0);
+      }
+    });
+
+    it('takes the pixels of the largest side', () => {
+      settings.applySettings({ screenShotSize: '200' });
+      expect(settings.getSetting('screenshotSize')).toBe(200);
+      settings.applySettings({ ScreenShotSize: '640' });
+      expect(settings.getSetting('screenshotSize')).toBe(640);
+    });
+
+    it('ignores the option numbers of the webOS, Tizen and ChromeOS profiles', () => {
+      settings.applySettings({ screenShotSize: '1' });
+      expect(settings.getSetting('screenshotSize')).toBe(0);
+    });
+  });
+
+  describe('notify current layout', () => {
+    it('is on unless the CMS turns it off', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('notifyCurrentLayout')).toBe(true);
+      settings.applySettings({ sendCurrentLayoutAsStatusUpdate: '0' });
+      expect(settings.getSetting('notifyCurrentLayout')).toBe(false);
+      settings.applySettings({ SendCurrentLayoutAsStatusUpdate: '1' });
+      expect(settings.getSetting('notifyCurrentLayout')).toBe(true);
+    });
+  });
+
+  describe('location on proof of play', () => {
+    it('is off unless the CMS turns it on', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('recordGeoLocation')).toBe(false);
+      settings.applySettings({ isRecordGeoLocationOnProofOfPlay: '1' });
+      expect(settings.getSetting('recordGeoLocation')).toBe(true);
+      settings.applySettings({ IsRecordGeoLocationOnProofOfPlay: '0' });
+      expect(settings.getSetting('recordGeoLocation')).toBe(false);
+    });
+  });
+
+  describe('mouse', () => {
+    it('is left to the player unless the profile has the setting', () => {
+      settings.applySettings({ collectInterval: '300' });
+      expect(settings.getSetting('enableMouse')).toBeNull();
+      settings.applySettings({ EnableMouse: '0' });
+      expect(settings.getSetting('enableMouse')).toBe(false);
+      settings.applySettings({ enableMouse: '1' });
+      expect(settings.getSetting('enableMouse')).toBe(true);
+    });
+  });
+});

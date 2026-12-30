@@ -17,6 +17,10 @@ const API = '/player/api/v2';
 const realFetch = global.__nativeFetch || globalThis.fetch;
 const CHUNK = 1024;
 const SIZE = 4 * CHUNK;
+const md5Of = (content) => createHash('md5').update(content).digest('hex');
+// The two versions of a file on the stub CMS
+const V1 = md5Of(Buffer.alloc(SIZE, 1));
+const V2 = md5Of(Buffer.alloc(SIZE, 2));
 
 let cms, cmsUrl, version, cmsDown, cmsHits;
 let dir, server, base;
@@ -75,31 +79,31 @@ it('a file is in the store by the time the player has all of it', async () => {
     stream.end = (done) => { setTimeout(() => end(done), 50); };
     return stream;
   });
-  await get({ 'X-Store-MD5': 'aaa' });
-  await expectState(KEY, { md5: 'aaa' }, { complete: true });
+  await get({ 'X-Store-MD5': V1 });
+  await expectState(KEY, { md5: V1 }, { complete: true });
 });
 
 describe('interrupted downloads', () => {
   it('a new file has to be downloaded', async () => {
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: false, chunks: new Set() });
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: false, chunks: new Set() });
   });
 
   it('a half-downloaded file is resumed, not taken as complete', async () => {
-    await getChunk(0, 'aaa');
-    await getChunk(2, 'aaa');
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: false, chunks: new Set([0, 2]) });
+    await getChunk(0, V1);
+    await getChunk(2, V1);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: false, chunks: new Set([0, 2]) });
 
-    await getChunk(1, 'aaa');
-    await getChunk(3, 'aaa');
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: true });
+    await getChunk(1, V1);
+    await getChunk(3, V1);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: true });
     expect((await get()).body).toEqual(Buffer.alloc(SIZE, 1));
   });
 
   it('does not continue with chunks of another size', async () => {
-    await getChunk(0, 'aaa', 2 * CHUNK);
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: false, chunks: new Set() });
-    for (let i = 0; i < 4; i++) await getChunk(i, 'aaa');
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: true });
+    await getChunk(0, V1, 2 * CHUNK);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: false, chunks: new Set() });
+    for (let i = 0; i < 4; i++) await getChunk(i, V1);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: true });
     expect((await get()).body).toEqual(Buffer.alloc(SIZE, 1));
   });
 });
@@ -107,60 +111,59 @@ describe('interrupted downloads', () => {
 describe('changed files', () => {
   it.each(['media/file/9.mp4', 'layouts/42', 'dependencies/bundle.min.js'])('%s is downloaded again', async (name) => {
     const key = `${API.slice(1)}/${name}`;
-    await get({ 'X-Store-MD5': 'aaa' }, key);
-    await expectState(key, { md5: 'aaa' }, { complete: true });
+    await get({ 'X-Store-MD5': V1 }, key);
+    await expectState(key, { md5: V1 }, { complete: true });
 
     version = 2;
-    await expectState(key, { md5: 'bbb' }, { complete: false });
-    expect((await get({ 'X-Store-MD5': 'bbb' }, key)).body).toEqual(Buffer.alloc(SIZE, 2));
-    await expectState(key, { md5: 'BBB' }, { complete: true });
+    await expectState(key, { md5: V2 }, { complete: false });
+    expect((await get({ 'X-Store-MD5': V2 }, key)).body).toEqual(Buffer.alloc(SIZE, 2));
+    await expectState(key, { md5: V2.toUpperCase() }, { complete: true });
     expect((await get({}, key)).body).toEqual(Buffer.alloc(SIZE, 2));
   });
 
   it('a large file never mixes chunks of two versions', async () => {
-    for (let i = 0; i < 4; i++) await getChunk(i, 'aaa');
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: true });
+    for (let i = 0; i < 4; i++) await getChunk(i, V1);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: true });
     version = 2;
-    await expectState(KEY, { md5: 'bbb', chunkSize: CHUNK }, { complete: false, chunks: new Set() });
-    await Promise.all([getChunk(0, 'bbb'), getChunk(1, 'bbb')]);
-    await expectState(KEY, { md5: 'bbb', chunkSize: CHUNK }, { complete: false, chunks: new Set([0, 1]) });
-    await Promise.all([getChunk(2, 'bbb'), getChunk(3, 'bbb')]);
-    await expectState(KEY, { md5: 'bbb', chunkSize: CHUNK }, { complete: true });
+    await expectState(KEY, { md5: V2, chunkSize: CHUNK }, { complete: false, chunks: new Set() });
+    await Promise.all([getChunk(0, V2), getChunk(1, V2)]);
+    await expectState(KEY, { md5: V2, chunkSize: CHUNK }, { complete: false, chunks: new Set([0, 1]) });
+    await Promise.all([getChunk(2, V2), getChunk(3, V2)]);
+    await expectState(KEY, { md5: V2, chunkSize: CHUNK }, { complete: true });
     expect((await get()).body).toEqual(Buffer.alloc(SIZE, 2));
   });
 
   it('keeps the old version while the CMS cannot deliver the new one', async () => {
-    for (let i = 0; i < 4; i++) await getChunk(i, 'aaa');
-    await expectState(KEY, { md5: 'aaa', chunkSize: CHUNK }, { complete: true });
+    for (let i = 0; i < 4; i++) await getChunk(i, V1);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: true });
     cmsDown = true;
-    expect((await getChunk(0, 'bbb')).stale).not.toBeNull();
+    expect((await getChunk(0, V2)).stale).not.toBeNull();
     expect((await get()).body).toEqual(Buffer.alloc(SIZE, 1));
   });
 
   it('replaces a copy in the media folder used for a dependency', async () => {
     const copy = `${API.slice(1)}/media/file/fonts.css`;
-    await get({ 'X-Store-MD5': 'aaa' }, copy);
-    await expectState(copy, { md5: 'aaa' }, { complete: true });
+    await get({ 'X-Store-MD5': V1 }, copy);
+    await expectState(copy, { md5: V1 }, { complete: true });
     version = 2;
     const key = `${API.slice(1)}/dependencies/fonts.css`;
-    expect((await get({ 'X-Store-MD5': 'bbb' }, key)).body).toEqual(Buffer.alloc(SIZE, 2));
+    expect((await get({ 'X-Store-MD5': V2 }, key)).body).toEqual(Buffer.alloc(SIZE, 2));
   });
 
   it('does not download twice what a widget has already fetched', async () => {
     await get();
-    const real = createHash('md5').update(Buffer.alloc(SIZE, 1)).digest('hex');
-    await expectState(KEY, { md5: real }, { complete: true });
-    await expectState(KEY, { md5: 'bbb' }, { complete: false });
+    await expectState(KEY, { md5: V1 }, { complete: true });
+    await expectState(KEY, { md5: V2 }, { complete: false });
   });
 
   it('a layout stored again by the player keeps its version', async () => {
     const key = `${API.slice(1)}/layouts/42`;
-    const { body } = await get({ 'X-Store-MD5': 'aaa' }, key);
-    await expectState(key, { md5: 'aaa' }, { complete: true });
+    const { body } = await get({ 'X-Store-MD5': V1 }, key);
+    await expectState(key, { md5: V1 }, { complete: true });
     await store.put(`${API.slice(1)}/layouts`, '42', body, 'text/xml');
-    await expectState(key, { md5: 'aaa' }, { complete: true });
+    await expectState(key, { md5: V1 }, { complete: true });
     await store.put(`${API.slice(1)}/layouts`, '42', 'edited', 'text/xml');
-    await expectState(key, { md5: 'aaa' }, { complete: false });
+    await expectState(key, { md5: V1 }, { complete: false });
   });
 
   it('a file without an md5 is current once it is complete', async () => {
@@ -186,5 +189,52 @@ describe('files the CMS wants deleted', () => {
       expect(await store.remove([{ id: '9', storedAs }]), storedAs).toEqual({ deleted: 0, total: 1 });
     }
     await expectState(KEY, {}, { complete: true });
+  });
+});
+
+describe('files that arrive damaged', () => {
+  // The CMS names V1 but sends something else
+  beforeEach(() => { version = 3; });
+  const small = () => get({ 'X-Store-MD5': V1 }).catch(() => ({ status: 599 }));
+  const large = async () => {
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push((await getChunk(i, V1).catch(() => ({ status: 599 }))).status);
+    return { status: Math.max(...results) };
+  };
+
+  it.each([['whole', small], ['in chunks', large]])('are not kept (%s), and a good one is', async (_name, download) => {
+    expect((await download()).status).toBeGreaterThanOrEqual(500);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: false, chunks: new Set() });
+    version = 1;
+    expect((await download()).status).toBeLessThan(300);
+    await expectState(KEY, { md5: V1, chunkSize: CHUNK }, { complete: true });
+    expect((await get()).body).toEqual(Buffer.alloc(SIZE, 1));
+  });
+
+  it('leave the version in use alone', async () => {
+    version = 2;
+    await get({ 'X-Store-MD5': V2 });
+    version = 3;
+    expect((await small()).status).toBeGreaterThanOrEqual(500);
+    expect((await get()).body).toEqual(Buffer.alloc(SIZE, 2));
+  });
+
+  it('are asked for less and less often', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    const MINUTE = 60_000;
+    try {
+      const downloadsUntil = async (end) => {
+        const before = cmsHits;
+        while (Date.now() < end) { await small(); vi.setSystemTime(Date.now() + MINUTE); }
+        return cmsHits - before;
+      };
+      expect(await downloadsUntil(30 * MINUTE)).toBeLessThanOrEqual(4); // once a minute would be 30
+      expect(await downloadsUntil(48 * 60 * MINUTE)).toBeLessThanOrEqual(14);
+
+      version = 2; // a new version on the CMS is not held back
+      expect((await get({ 'X-Store-MD5': V2 })).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

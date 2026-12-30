@@ -8,15 +8,20 @@
  */
 
 import { isPlayerCommand, RendererLite } from '@xiboplayer/renderer';
-import { StoreClient, DownloadManager, BARRIER } from '@xiboplayer/cache';
+import { StoreClient, DownloadManager, BARRIER, md5Hex } from '@xiboplayer/cache';
 import { PlayerCore, CORE_EVENTS as E } from '@xiboplayer/core';
 import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { FaultList } from '@xiboplayer/stats';
+import { CmsTransfer } from './cms-transfer.js';
+import { DataConnectorScripts } from './data-connectors.js';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
-import { startHeartbeat } from './heartbeat.js';
+import { isLocalServer, startHeartbeat } from './heartbeat.js';
+import { LayoutStatus } from './layout-status.js';
+import { MousePointer } from './mouse-pointer.js';
 import { applyPlayerArea } from './player-area.js';
+import { limitScreenshot } from './screenshot-size.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { OverlayManager } from './overlays.js';
 import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
@@ -65,6 +70,10 @@ class PwaPlayer {
   private statsCollector: any = null;
   private logReporter: any = null;
   private faults = new FaultList();
+  private layoutStatus = new LayoutStatus(
+    (layoutId) => { this.core.notifyLayoutStatus(layoutId); },
+    () => this.displaySettings?.getSetting('notifyCurrentLayout') !== false,
+  );
   private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
   private displaySettings: any = null;
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
@@ -95,6 +104,7 @@ class PwaPlayer {
   private _fileIdToSaveAs: Map<string, string> = new Map(); // Numeric file ID → storedAs filename
   private _cachedMediaKeys: Set<string> = new Set(); // saveAs keys confirmed cached (avoids HEAD 404s)
   private protocolDetector: any = null; // CMS protocol auto-detector
+  private dataConnectors!: DataConnectorScripts;
   private datasourceClient: DatasourceClient | null = null; // Shared xp:datasource cache (#235 G9)
   private _datasourceBridge: { destroy(): void; stats(): { subscribers: number } } | null = null;
 
@@ -535,6 +545,8 @@ class PwaPlayer {
 
       // Initialize display settings manager
       this.displaySettings = new DisplaySettings();
+      this.statsCollector.setLocationProvider(() =>
+        this.displaySettings.getSetting('recordGeoLocation') ? scheduleManager.playerLocation : null);
       log.info('Display settings manager initialized');
 
       // The hours of the day parts are in the time zone of the display
@@ -544,9 +556,12 @@ class PwaPlayer {
 
       // Size and position of the player from the display profile
       let appliedArea = '';
+      let pointer: MousePointer | null = null;
       this.displaySettings.on('settings-applied', () => {
         const container = document.getElementById('player-container');
         if (!container) return;
+        pointer ??= new MousePointer(container);
+        pointer.apply(this.displaySettings.getSetting('enableMouse'));
         const area = this.displaySettings.getPlayerArea();
         applyPlayerArea(container, area);
         const key = JSON.stringify(area);
@@ -591,7 +606,23 @@ class PwaPlayer {
       this.updateStatus('Collecting data from CMS...');
     });
 
+    const localServer = isLocalServer(window.location.href);
+    const cmsTransfer = new CmsTransfer({
+      config,
+      register: (connection) => new XmdsClient(connection).registerDisplay(),
+      flush: () => Promise.all([this.submitStats(), this.submitLogs()]),
+      localServer,
+      saveShellConfig: (window as any).electronAPI?.setConfig,
+      restart: async () => {
+        // The browser keeps the files of all CMSs under the same names, the local server apart
+        if (!localServer) await this.purgeStoredFiles();
+        window.location.reload();
+      },
+    });
+
     this.core.on(E.REGISTER_COMPLETE, (regResult: any) => {
+      cmsTransfer.check(regResult.settings);
+
       const displayName = this.displaySettings?.getDisplayName() || regResult.displayName || config.hardwareKey;
       this.updateStatus(`Registered: ${displayName}`);
 
@@ -599,6 +630,8 @@ class PwaPlayer {
       if (this.displaySettings) {
         document.title = `xiboplayer - ${this.displaySettings.getDisplayName()}`;
       }
+
+      this.dataConnectors.setTags(regResult.tags);
 
       // Set display location from CMS settings
       const lat = parseFloat(regResult?.settings?.latitude);
@@ -708,6 +741,7 @@ class PwaPlayer {
       }
 
       const layoutId = this.core.getCurrentLayoutId();
+      if (!this.core.isInOfflineMode()) this.layoutStatus.collected(layoutId);
       if (layoutId) {
         this.updateStatus(`Playing layout ${layoutId}`);
       } else if (this.preparingLayoutId) {
@@ -798,6 +832,7 @@ class PwaPlayer {
         if (settings?.logLevel) {
           this.logReporter?.setLevel(settings.logLevel);
         }
+        downloadManager.setMaxFiles(settings.maxConcurrentDownloads);
         if (changes.length > 0) {
           log.info('Settings updated from CMS:', changes.join(', '));
         }
@@ -1155,26 +1190,28 @@ class PwaPlayer {
       }
     });
 
-    this.core.on(E.PURGE_ALL_REQUEST, async () => {
-      log.info('Purging all cached content...');
-      this.updateStatus('Purging cache...');
-      try {
-        // Delete all files from ContentStore
-        const allFiles = await store.list();
-        if (allFiles.length > 0) {
-          const result = await store.remove(allFiles);
-          log.info(`Purged ${result.deleted} files from ContentStore`);
-        }
-        // Clean up any legacy Cache API caches (pre-ContentStore migration)
-        const cacheNames = await caches.keys();
-        if (cacheNames.length > 0) {
-          await Promise.all(cacheNames.map(name => caches.delete(name)));
-          log.info(`Purged ${cacheNames.length} legacy caches`);
-        }
-      } catch (error) {
-        log.error('Cache purge failed:', error);
+    this.core.on(E.PURGE_ALL_REQUEST, () => this.purgeStoredFiles());
+  }
+
+  private async purgeStoredFiles(): Promise<void> {
+    log.info('Purging all cached content...');
+    this.updateStatus('Purging cache...');
+    try {
+      // Delete all files from ContentStore
+      const allFiles = await store.list();
+      if (allFiles.length > 0) {
+        const result = await store.remove(allFiles);
+        log.info(`Purged ${result.deleted} files from ContentStore`);
       }
-    });
+      // Clean up any legacy Cache API caches (pre-ContentStore migration)
+      const cacheNames = await caches.keys();
+      if (cacheNames.length > 0) {
+        await Promise.all(cacheNames.map(name => caches.delete(name)));
+        log.info(`Purged ${cacheNames.length} legacy caches`);
+      }
+    } catch (error) {
+      log.error('Cache purge failed:', error);
+    }
   }
 
   /**
@@ -1246,6 +1283,13 @@ class PwaPlayer {
    */
   private setupDataConnectorNotify() {
     const dcManager = this.core.getDataConnectorManager();
+    this.dataConnectors = new DataConnectorScripts(dcManager, {
+      md5: md5Hex,
+      onDamaged: (name) => {
+        store.remove([{ type: `${STORE_PREFIX}/dependencies`, id: name }]);
+        this.core.retryDownloads();
+      },
+    });
     dcManager.on('data-changed', (dataKey: string) => {
       const iframes = document.querySelectorAll<HTMLIFrameElement>('iframe');
       const message = { ctrl: 'rtNotifyData', data: { dataKey } };
@@ -1622,6 +1666,7 @@ class PwaPlayer {
     } else {
       // Dependencies, widgets, datasets — track by storeKey
       this._cachedMediaKeys.add(fileId);
+      this.dataConnectors.fileReady(fileId);
     }
 
     // Debounced duration probe — run after downloads settle
@@ -1645,6 +1690,7 @@ class PwaPlayer {
    * can be located whether or not a download is started.
    */
   private rememberStoredNames(files: any[]) {
+    this.dataConnectors.setFiles(files);
     for (const f of files) {
       if (f.saveAs) {
         this._fileIdToSaveAs.set(String(f.id), f.saveAs);
@@ -1698,6 +1744,7 @@ class PwaPlayer {
       try {
         const headers: Record<string, string> = {};
         if (xlfFile.cmsDownloadUrl) headers['X-Cms-Download-Url'] = xlfFile.cmsDownloadUrl;
+        if (xlfFile.cmsGetFile) headers['X-Cms-Get-File'] = xlfFile.cmsGetFile;
         if (xlfFile.md5) headers['X-Store-MD5'] = xlfFile.md5;
         const resp = await fetch(xlfFile.path, Object.keys(headers).length ? { headers } : undefined);
         if (resp.ok) {
@@ -1861,6 +1908,7 @@ class PwaPlayer {
       this.updateStatus(`Playing layout ${layoutId}`);
 
       this.core.setCurrentLayout(layoutId);
+      this.layoutStatus.layoutStarted(layoutId);
 
       // #236: layout-tag → sync-group bridge. Inspect the incoming
       // layout's <tags> for xp-sync-group:NAME and debounce a
@@ -1916,9 +1964,6 @@ class PwaPlayer {
         return;
       }
 
-      // Report to CMS
-      this.core.notifyLayoutStatus(layoutId);
-
       // Clear current layout to allow replay/advance
       this.core.clearCurrentLayout();
 
@@ -1962,10 +2007,13 @@ class PwaPlayer {
       }
     });
 
-    // Widget commands (#202) — execute commands embedded in layout widgets
+    // Widget commands (#202) — execute commands embedded in layout widgets.
+    // Without a commandString it is one of the display's own commands.
     this.renderer.on('widgetCommand', (data: any) => {
       log.info('Widget command:', data.commandCode);
-      const commands = { [data.commandCode]: { commandString: data.commandString } };
+      const commands = data.commandString
+        ? { [data.commandCode]: { commandString: data.commandString, layoutId: data.layoutId } }
+        : undefined;
       this.core.executeCommand(data.commandCode, commands);
     });
 
@@ -2811,6 +2859,7 @@ class PwaPlayer {
         base64 = await this.captureHtml2CanvasIsolated();
       }
 
+      base64 = await limitScreenshot(base64, this.displaySettings?.getSetting('screenshotSize'));
       const success = await this.xmds.submitScreenShot(base64);
       if (success) {
         log.info(`Screenshot submitted (${this._screenshotMethod})`);

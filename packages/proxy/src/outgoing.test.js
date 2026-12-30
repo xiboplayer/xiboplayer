@@ -4,6 +4,7 @@
 //
 // Requests the local server makes for others: who may ask, and for what.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'crypto';
 import dns from 'dns';
 import fs from 'fs';
 import http from 'http';
@@ -11,6 +12,7 @@ import os from 'os';
 import path from 'path';
 import { createProxyApp } from './proxy.js';
 import { getLanIp } from './discovery.js';
+import { isForbiddenAddress } from './stream-fetch.js';
 
 const KEY = 'cms-key-marker';
 const TOKEN = 'token-marker';
@@ -116,7 +118,7 @@ describe('another machine on the network', () => {
 
   it.skipIf(!lanIp)('neither receives the token nor replaces a stored file', async () => {
     const file = `${API}/media/file/7.png`;
-    expect((await send('GET', file, { headers: { 'X-Store-MD5': 'aaa' } })).text).toBe('from-cms');
+    expect((await send('GET', file, { headers: { 'X-Store-MD5': createHash('md5').update('from-cms').digest('hex') } })).text).toBe('from-cms');
     otherSeen = [];
     await send('GET', file, {
       address: lanIp,
@@ -173,7 +175,21 @@ describe('streams', () => {
     expect(otherSeen).toEqual([]);
   });
 
+  it('never come from another address of this machine', async () => {
+    const own = [{ address: '10.1.2.3' }, { address: 'fd00::5' }, { address: 'fe80::7' }];
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue({ eth0: own });
+    for (const address of ['10.1.2.3', '::ffff:10.1.2.3', 'fd00::5', 'fd00:0:0::5']) expect(isForbiddenAddress(address), address).toBe(true);
+    for (const address of ['10.1.2.4', '192.168.1.5', 'fd00::6', '203.0.113.9']) expect(isForbiddenAddress(address), address).toBe(false);
+    vi.restoreAllMocks();
+    if (!lanIp) return;
+    expect((await viaStream(`http://${lanIp}:${other.address().port}/a.m3u8`)).status).toBe(403);
+    expect(otherSeen).toEqual([]);
+  });
+
   describe.skipIf(!lanIp)('from the local network', () => {
+    // The only address a test can reach is one of this machine: pretend it is not
+    beforeEach(() => { vi.spyOn(os, 'networkInterfaces').mockReturnValue({}); });
+
     const at = (name) => `http://${lanIp}:${other.address().port}/live/${name}`;
 
     it('are passed on, with playlists rewritten', async () => {
@@ -186,6 +202,26 @@ describe('streams', () => {
       expect(list.text).toBe(`#EXTM3U\n#EXTINF:4,\n/stream-proxy?url=${encodeURIComponent(at('seg1.ts'))}\n/stream-proxy?url=${encodeURIComponent('https://cdn.example/seg2.ts')}\n`);
       const segment = await viaStream(at('seg1.ts'));
       expect([segment.status, segment.headers['content-type'], segment.text]).toEqual([200, 'video/mp2t', 'segment']);
+    });
+
+    it('have the keys, headers and other tracks of a playlist rewritten too', async () => {
+      const list = (rewrite) => ['#EXTM3U',
+        `#EXT-X-KEY:METHOD=AES-128,URI="${rewrite('key.bin?a=1&b=2')}",IV=0x1`,
+        `#EXT-X-MAP:URI="${rewrite('../init.mp4')}",BYTERANGE="100@0"`,
+        `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="URI=x",URI="${rewrite('https://cdn.example/audio.m3u8')}"`,
+        '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key-1",KEYFORMAT="com.apple"',
+        '#EXT-X-KEY:METHOD=AES-128,URI="data:text/plain;base64,AAAA"',
+        '#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="x",URI=""',
+        '# a comment with URI="page"', '#EXTINF:4,URI="title"', rewrite('seg 1.ts'), ''].join('\n');
+      answer = (_req, res) => res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(list((uri) => uri));
+      expect((await viaStream(at('a.m3u8'))).text)
+        .toBe(list((uri) => `/stream-proxy?url=${encodeURIComponent(new URL(uri, at('a.m3u8')).href)}`));
+    });
+
+    it('can be asked for a part of a segment', async () => {
+      answer = (req, res) => res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 2-3/10' }).end(req.headers.range);
+      const res = await viaStream(at('all.mp4'), { headers: { Range: 'bytes=2-3' } });
+      expect([res.status, res.headers['content-range'], res.text]).toEqual([206, 'bytes 2-3/10', 'bytes=2-3']);
     });
 
     it('may be redirected, but not to this machine', async () => {

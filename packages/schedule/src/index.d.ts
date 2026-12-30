@@ -14,6 +14,8 @@ export class ScheduleManager {
   getCurrentOverlays(): any[];
   getScheduleId(layoutId: string | number): number;
   getCommands?(): any[];
+  getDataConnectors(now?: Date): any[];
+  getNextDataConnectorChange(now?: Date): Date | null;
   setCriteriaValues(updates: Array<{ metric: string; value: string; ttl: number }>): void;
   matchesCriteria(item: any, now?: Date): boolean;
 }

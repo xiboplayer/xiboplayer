@@ -13,6 +13,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream';
 import { text } from 'node:stream/consumers';
@@ -28,11 +29,17 @@ forbidden.addAddress('::', 'ipv6');
 forbidden.addAddress('::1', 'ipv6');
 forbidden.addSubnet('fe80::', 10, 'ipv6');
 
-/** This machine, a link-local address, or not an address at all. */
+const familyOf = (ip) => ({ 4: 'ipv4', 6: 'ipv6' }[net.isIP(ip)]);
+
+/** This machine (any of its addresses now), a link-local address, or not an address at all. */
 export function isForbiddenAddress(address) {
   const ip = address.split('%')[0]; // fe80::1%eth0
-  const family = net.isIP(ip);
-  return family === 0 || forbidden.check(ip, family === 6 ? 'ipv6' : 'ipv4');
+  const family = familyOf(ip);
+  if (!family || forbidden.check(ip, family)) return true;
+
+  const own = new net.BlockList();
+  for (const { address: ownIp } of Object.values(os.networkInterfaces()).flat()) own.addAddress(ownIp, familyOf(ownIp));
+  return own.check(ip, family);
 }
 
 function forbiddenError(host) {
@@ -59,9 +66,10 @@ const clients = {
  * GET a stream address, following redirects.
  * @param {string} address
  * @param {Record<string, string>} headers
+ * @param {ReturnType<typeof import('./upstream-proxy.js').createOutgoing>} outgoing
  * @returns {Promise<{ response: http.IncomingMessage, url: URL }>}
  */
-export function openStream(address, headers, redirects = MAX_REDIRECTS) {
+export function openStream(address, headers, outgoing, redirects = MAX_REDIRECTS) {
   return new Promise((resolve, reject) => {
     const url = new URL(address);
     const client = clients[url.protocol];
@@ -69,20 +77,30 @@ export function openStream(address, headers, redirects = MAX_REDIRECTS) {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (!client || (net.isIP(host) && isForbiddenAddress(host))) throw forbiddenError(url.host);
 
-    const req = client.request(url, { agent: client.agent, lookup: checkedLookup, headers: { ...headers, 'Accept-Encoding': 'identity' } });
-    req.setTimeout(IDLE_MS, () => req.destroy(new Error('No data from the stream server')));
-    req.on('error', reject);
-    req.on('response', (response) => {
+    const follow = (response) => {
       const { location } = response.headers;
       if (![301, 302, 303, 307, 308].includes(response.statusCode) || !location) return resolve({ response, url });
       response.resume();
       if (redirects === 0) return reject(new Error('Too many redirects'));
       try {
-        resolve(openStream(new URL(location, url).href, headers, redirects - 1));
+        resolve(openStream(new URL(location, url).href, headers, outgoing, redirects - 1));
       } catch (err) {
         reject(err);
       }
-    });
+    };
+
+    // The upstream proxy looks the name up, and cannot reach this machine as itself
+    if (outgoing.usesProxy(url)) {
+      outgoing.request(url, { headers: { ...headers, 'Accept-Encoding': 'identity' } })
+        .then(({ statusCode, headers: received, body }) => follow(Object.assign(body, { statusCode, headers: received })))
+        .catch(reject);
+      return;
+    }
+
+    const req = client.request(url, { agent: client.agent, lookup: checkedLookup, headers: { ...headers, 'Accept-Encoding': 'identity' } });
+    req.setTimeout(IDLE_MS, () => req.destroy(new Error('No data from the stream server')));
+    req.on('error', reject);
+    req.on('response', follow);
     req.end();
   });
 }
@@ -114,4 +132,24 @@ export function streamType(contentType, url) {
 export function readText(response) {
   const unpack = { gzip: zlib.createGunzip, br: zlib.createBrotliDecompress, deflate: zlib.createInflate }[response.headers['content-encoding']];
   return text(unpack ? pipeline(response, unpack(), () => {}) : response);
+}
+
+/**
+ * Point every address in an HLS playlist to the proxy: the segments and
+ * variants, and the URI attribute of keys, init segments and other tracks.
+ * @param {string} playlist
+ * @param {URL} base
+ * @param {(address: string) => string} proxied
+ */
+export function rewritePlaylist(playlist, base, proxied) {
+  const rewrite = (uri) => {
+    const url = uri && URL.canParse(uri, base) ? new URL(uri, base) : null;
+    return url && url.protocol in clients ? proxied(url.href) : uri; // data: and DRM keys stay
+  };
+  return playlist.replace(/^.+$/gm, (line) => {
+    if (!line.startsWith('#')) return line.trim() ? rewrite(line.trim()) : line;
+    // Only tags with attributes (#EXT-X-…:), and only a URI that is one
+    if (!/^#EXT-X-[A-Z-]+:/.test(line)) return line;
+    return line.replace(/([:,])URI="([^"]*)"/g, (_all, before, uri) => `${before}URI="${rewrite(uri)}"`);
+  });
 }

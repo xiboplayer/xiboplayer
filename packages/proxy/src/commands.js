@@ -26,7 +26,7 @@ export function commandLabel(cmd) {
 }
 
 /** Undo one level of XML escaping. */
-function unescapeXml(text) {
+export function unescapeXml(text) {
   const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
   return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (_all, dec, hex, name) =>
     (name ? named[name.toLowerCase()] : String.fromCodePoint(parseInt(dec || hex, dec ? 10 : 16))));
@@ -57,6 +57,20 @@ export function readHttpCommands(text) {
     const pattern = /<commandString>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]*))<\/commandString>|\bcommandString="([^"]*)"/g;
     found = [...unescapeXml(text).matchAll(pattern)].map(([, cdata, element, attribute]) => cdata ?? unescapeXml(element ?? attribute));
   }
+  return new Set(found.map(normalizeCommand).filter((command) => command.startsWith('http|')));
+}
+
+/**
+ * The HTTP commands written in the shell command widgets of a layout, one per
+ * platform and URL encoded by PHP, which writes a space as "+".
+ * @param {string} xlf
+ * @returns {Set<string>}
+ */
+export function readLayoutHttpCommands(xlf) {
+  const options = xlf.matchAll(/<((?:global|android|linux|tizen|webos|windows|chromeos)Command)>([^<]*)<\/\1>/g);
+  const found = [...options].map(([, , text]) => {
+    try { return decodeURIComponent(unescapeXml(text).replace(/\+/g, ' ')); } catch { return ''; }
+  });
   return new Set(found.map(normalizeCommand).filter((command) => command.startsWith('http|')));
 }
 

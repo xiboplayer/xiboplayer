@@ -851,3 +851,61 @@ describe('ScheduleManager - Actions and Commands', () => {
     });
   });
 });
+
+describe('ScheduleManager - data connectors', () => {
+  const now = new Date('2026-05-04T12:00:00');
+  const at = (time) => `2026-05-04 ${time}:00`;
+  const connector = (dataSetId, fields = {}) =>
+    ({ dataSetId, js: `dataSet_${dataSetId}.js`, dataParams: '', priority: 0, criteria: [], ...fields });
+  const active = (connectors, setup = () => {}) => {
+    const manager = new ScheduleManager();
+    manager.setSchedule({ layouts: [], campaigns: [], dataConnectors: connectors });
+    setup(manager);
+    return manager.getDataConnectors(now).map(c => [c.dataSetId, c.dataParams]);
+  };
+
+  it('returns those scheduled now', () => {
+    expect(active([
+      connector('1', { fromdt: at('09:00'), todt: at('17:00') }),
+      connector('2', { fromdt: at('13:00'), todt: at('17:00') }),
+      connector('3', { fromdt: at('09:00'), todt: at('11:00') }),
+    ])).toEqual([['1', '']]);
+  });
+
+  it('returns those without times: the REST API does not send them', () => {
+    expect(active([connector('1')])).toEqual([['1', '']]);
+  });
+
+  it('runs one per data set: the one with the highest priority', () => {
+    expect(active([
+      connector('1', { dataParams: 'a', priority: 1 }),
+      connector('1', { dataParams: 'b', priority: 5 }),
+      connector('1', { dataParams: 'c', priority: 2 }),
+    ])).toEqual([['1', 'b']]);
+  });
+
+  it('follows the criteria and the geofence', () => {
+    const wet = connector('1', { criteria: [{ metric: 'alert', condition: 'eq', type: 'x', value: 'rain' }] });
+    const near = connector('2', { isGeoAware: true, geoLocation: '41.38,2.16' });
+    expect(active([wet, near], m => m.setLocation(40.41, -3.70))).toEqual([]);
+    expect(active([wet, near], m => {
+      m.setCriteriaValues([{ metric: 'alert', value: 'rain', ttl: 1e9 }]);
+      m.setLocation(41.38, 2.16);
+    })).toEqual([['1', ''], ['2', '']]);
+  });
+
+  it('tells when the next one starts or ends', () => {
+    const manager = new ScheduleManager();
+    expect(manager.getNextDataConnectorChange(now)).toBeNull();
+    manager.setSchedule({
+      dataConnectors: [
+        connector('1', { fromdt: at('09:00'), todt: at('17:00') }),
+        connector('2', { fromdt: at('13:00'), todt: at('18:00') }),
+        connector('3', { fromdt: at('09:00'), todt: at('11:00') }),
+        connector('4'),
+      ],
+    });
+    expect(manager.getNextDataConnectorChange(now)).toEqual(new Date('2026-05-04T13:00:00'));
+    expect(manager.getNextDataConnectorChange(new Date('2026-05-04T18:00:00'))).toBeNull();
+  });
+});

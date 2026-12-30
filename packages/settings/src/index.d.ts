@@ -11,12 +11,17 @@ export interface DisplaySettingsData {
   playerArea: { width: number; height: number; left: number; top: number };
   statsEnabled: boolean;
   aggregationLevel: 'Individual' | 'Aggregate';
+  recordGeoLocation: boolean;
   logLevel: string;
   xmrNetworkAddress: string | null;
   xmrWebSocketAddress: string | null;
   xmrCmsKey: string | null;
+  notifyCurrentLayout: boolean;
   preventSleep: boolean;
+  enableMouse: boolean | null;
   screenshotInterval: number;
+  screenshotSize: number;
+  maxConcurrentDownloads: number | null;
 }
 
 export class DisplaySettings {

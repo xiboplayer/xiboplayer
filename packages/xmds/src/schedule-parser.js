@@ -256,22 +256,20 @@ export function parseScheduleResponse(xml) {
     });
   }
 
-  // Parse data connectors (real-time data sources for widgets)
-  // Spec: <dataConnectors><connector dataSetId="" dataParams="" js=""/></dataConnectors>
-  const dataConnectorsContainer = doc.querySelector('dataConnectors');
-  if (dataConnectorsContainer) {
-    for (const dcEl of dataConnectorsContainer.querySelectorAll('connector')) {
-      schedule.dataConnectors.push({
-        id: dcEl.getAttribute('id') || '',
-        dataConnectorId: dcEl.getAttribute('dataConnectorId') || '',
-        dataSetId: dcEl.getAttribute('dataSetId') || '',
-        dataKey: dcEl.getAttribute('dataKey') || '',
-        dataParams: dcEl.getAttribute('dataParams') || '',
-        js: dcEl.getAttribute('js') || '',
-        url: dcEl.getAttribute('url') || '',
-        updateInterval: parseInt(dcEl.getAttribute('updateInterval') || '300', 10)
-      });
-    }
+  // Parse data connectors: scripts that fetch real-time data for widgets
+  for (const dcEl of doc.querySelectorAll('dataConnectors > connector')) {
+    schedule.dataConnectors.push({
+      fromdt: dcEl.getAttribute('fromdt') || '',
+      todt: dcEl.getAttribute('todt') || '',
+      scheduleid: dcEl.getAttribute('scheduleid') || '',
+      priority: parseInt(dcEl.getAttribute('priority') || '0', 10),
+      isGeoAware: dcEl.getAttribute('isGeoAware') === '1',
+      geoLocation: dcEl.getAttribute('geoLocation') || '',
+      criteria: parseCriteria(dcEl),
+      dataSetId: dcEl.getAttribute('dataSetId') || '',
+      dataParams: dcEl.getAttribute('dataParams') || '', // URL-encoded query string
+      js: dcEl.getAttribute('js') || '' // name of the script in the required files
+    });
   }
 
   return schedule;

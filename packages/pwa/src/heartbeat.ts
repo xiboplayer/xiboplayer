@@ -9,7 +9,7 @@
 export const HEARTBEAT_INTERVAL_MS = 30_000;
 
 /** Pages from elsewhere (a CMS, an extension, a packaged app) have no launcher to tell. */
-function isLocalServer(address: string): boolean {
+export function isLocalServer(address: string): boolean {
   const { protocol, hostname } = new URL(address);
   return protocol === 'http:' && (hostname === 'localhost' || hostname === '[::1]' || hostname.startsWith('127.'));
 }

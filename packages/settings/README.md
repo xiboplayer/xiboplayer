@@ -89,14 +89,19 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `sizeX` / `sizeY` | number | 1920 / 1080 | Display resolution |
 | `statsEnabled` | boolean | false | Enable proof-of-play tracking |
 | `aggregationLevel` | string | 'Individual' | Stats mode: 'Individual' or 'Aggregate' |
+| `recordGeoLocation` | boolean | false | Add the position to each proof of play (`isRecordGeoLocationOnProofOfPlay`) |
 | `logLevel` | string | 'error' | Remote log level |
 | `xmrNetworkAddress` | string | null | XMR network address |
 | `xmrWebSocketAddress` | string | null | XMR WebSocket URL |
 | `xmrCmsKey` | string | null | XMR authentication key |
+| `notifyCurrentLayout` | boolean | true | Tell the CMS about every layout change (`sendCurrentLayoutAsStatusUpdate`) |
 | `preventSleep` | boolean | true | Keep screen awake |
+| `enableMouse` | boolean | null | Show the mouse pointer (null: the player decides) |
 | `screenshotInterval` | number | 120 | Seconds between screenshots |
+| `screenshotSize` | number | 0 | Pixels of the largest side of a screenshot (0: size of the screen) |
 | `downloadStartWindow` | string | null | Download window start (HH:MM) |
 | `downloadEndWindow` | string | null | Download window end (HH:MM) |
+| `maxConcurrentDownloads` | number | null | Files downloaded at the same time (null: the player decides) |
 
 ## API Reference
 

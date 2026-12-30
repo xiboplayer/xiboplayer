@@ -30,15 +30,23 @@
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { createLogger } from '@xiboplayer/utils';
 
 const log = createLogger('ContentStore');
 
 /**
- * Sanitize a store key into a safe relative path.
- * Accepts CMS URL paths (${PLAYER_API}/media/42). Strips leading slashes only.
+ * Turn a store key into a path relative to the store.
+ * Accepts CMS URL paths (${PLAYER_API}/media/42) and strips leading slashes.
+ * A key never leads out of the store: one that would is refused, and Express
+ * answers 400 because of the error's status.
+ * @param {string} key
+ * @returns {string}
  */
-function keyToRelative(key) {
+export function keyToRelative(key) {
+  if (key.includes('\0') || key.split(/[/\\]/).includes('..')) {
+    throw Object.assign(new Error('Invalid store key'), { status: 400 });
+  }
   return key.replace(/^\/+/, '');
 }
 
@@ -211,6 +219,20 @@ export class ContentStore {
   }
 
   /**
+   * MD5 of all chunks of a file together
+   * @param {string} key
+   * @returns {Promise<string>}
+   */
+  async hashChunks(key) {
+    const { numChunks } = this._readMeta(this._chunkMetaPath(key)) || {};
+    const hash = createHash('md5');
+    for (let i = 0; i < numChunks; i++) {
+      for await (const piece of fs.createReadStream(this._chunkPath(key, i))) hash.update(piece);
+    }
+    return hash.digest('hex');
+  }
+
+  /**
    * Read metadata for a file
    * @param {string} key
    * @returns {object|null}
@@ -227,7 +249,8 @@ export class ContentStore {
    * Store a whole file atomically (write .tmp, rename).
    * @param {string} key
    * @param {Buffer} buffer
-   * @param {object} metadata — { contentType, size, md5 }
+   * @param {object} metadata — { contentType, size, md5, fromCms }. fromCms: this server
+   *   got the content from the CMS itself, so no page can have made it up.
    */
   put(key, buffer, metadata) {
     const fp = this._filePath(key);
@@ -242,6 +265,7 @@ export class ContentStore {
       size: buffer.byteLength,
       contentType: metadata.contentType || 'application/octet-stream',
       md5: metadata.md5 || null,
+      fromCms: metadata.fromCms === true,
       createdAt: Date.now(),
     };
     this._prepareMeta(metaPath, meta)();
@@ -328,10 +352,9 @@ export class ContentStore {
     if (this._writeLocks.has(finalPath)) {
       return null;
     }
-    this._writeLocks.add(finalPath);
-
     const tmpPath = finalPath + '.tmp';
     fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+    this._writeLocks.add(finalPath); // last: an error above must not leave it locked
     const writeStream = fs.createWriteStream(tmpPath);
     // Prevent unhandled error crashes (caller attaches its own error handler)
     writeStream.on('error', () => {});
@@ -365,6 +388,7 @@ export class ContentStore {
             size: metadata.size || 0,
             contentType: metadata.contentType || 'application/octet-stream',
             md5: metadata.md5 || null,
+            fromCms: metadata.fromCms === true,
             createdAt: Date.now(),
           });
         }

@@ -131,3 +131,37 @@ pnpm test
 Coverage includes: dedup fetching, TTL caching, LKG fallback on error,
 localStorage persistence, 24-h expiry, stop/resume, JSONPath extraction,
 widget preamble end-to-end DOM update, host bridge postMessage protocol.
+
+## CMS data connectors
+
+A data connector is a script written in the CMS for a data set. While its event
+is scheduled, the player runs it, and the widgets of that data set show what it
+hands over.
+
+```js
+import { connectorRequest, runConnectorScript } from '@xiboplayer/datasource';
+
+const running = runConnectorScript({
+  script,                      // content of dataSet_3.js
+  dataSetId: '3',
+  params: 'room%3D5',          // as in the schedule
+  tags: { floor: '2' },        // window.displayTags in the script
+  host: {
+    setData: (key, data) => {},             // xiboDC.setData, throws if refused
+    notify: (key) => {},                    // xiboDC.notifyHost
+    setCriteria: (metric, value, ttl) => {}, // xiboDC.setCriteria
+    request: (request) => connectorRequest(request, { script: 'dataSet_3.js' }),
+    log: (level, text) => {},
+  },
+});
+running.stop();
+```
+
+- The script runs in a hidden frame with `sandbox="allow-scripts"`. It cannot
+  reach the player page, its storage or its local server.
+- `connectorRequest` asks the local server (`POST /data-connector/request`) to
+  make the request, which avoids CORS. The local server only does it for servers
+  whose address is written in the script, and only if the script came from the
+  CMS. Other requests are made by the page, and the other side has to allow them.
+- `DataConnectorManager` of `@xiboplayer/core` decides which connectors run and
+  keeps their data.
