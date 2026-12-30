@@ -59,6 +59,9 @@ export class RendererLite {
   getStateStore(): unknown | null;
   reevaluateXpIf(): void;
 
+  /** Time zone in which the day parts of the design are read; null for the one of the computer. */
+  setTimeZone(timeZone: string | null): void;
+
   renderOverlay(xlfXml: string, layoutId: number, priority?: number): Promise<void>;
   stopOverlay(layoutId: number): void;
   stopAllOverlays(): void;
