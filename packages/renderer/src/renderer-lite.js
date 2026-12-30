@@ -2005,6 +2005,8 @@ export class RendererLite {
         return await this.renderPdf(widget, region);
       case 'webpage':
         return await this.renderWebpage(widget, region);
+      case 'htmlpackage':
+        return this.renderHtmlPackage(widget, region);
       case 'localvideo':
         return await this.renderVideo(widget, region);
       case 'videoin':
@@ -3315,6 +3317,33 @@ export class RendererLite {
     const uri = decodeURIComponent(widget.options.uri || '');
     iframe.src = uri;
 
+    return iframe;
+  }
+
+  /**
+   * Render an HTML package: a web page with its files in one .htz archive.
+   * The local server reads the files from the archive.
+   */
+  renderHtmlPackage(widget, region) {
+    if (!widget.options.uri) {
+      this.log.warn(`HTML package widget ${widget.id} has no package`);
+      return this._renderUnsupportedPlaceholder(widget, region);
+    }
+    const base = `${window.location.origin}/html-package/${encodeURIComponent(widget.options.uri)}/`;
+    const page = (widget.options.nominatedFile || '').replace(/^\/+/, '') || 'index.html';
+    let url = URL.canParse(page, base) ? new URL(page, base).href : '';
+    if (!url.startsWith(base)) {
+      this.log.warn(`HTML package widget ${widget.id}: ${page} is not in the package, opening index.html`);
+      url = `${base}index.html`;
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.className = 'renderer-lite-widget';
+    iframe.style.width = '100%';
+    iframe.style.height = '100%';
+    iframe.style.border = 'none';
+    iframe.style.opacity = '0';
+    iframe.src = url;
     return iframe;
   }
 

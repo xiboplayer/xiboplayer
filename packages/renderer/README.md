@@ -33,6 +33,7 @@ XLF XML -> RendererLite
                 |       +- renderTextWidget()   [<iframe>] (GetResource)
                 |       +- renderPdf()          [<canvas>] (multi-page)
                 |       +- renderWebpage()      [<iframe>]
+                |       +- renderHtmlPackage()  [<iframe>] (files of a .htz archive)
                 |       +- renderVideoIn()      [<video>] (webcam)
                 |       +- renderGenericWidget() [<iframe>] (clock, etc.)
                 |
@@ -117,6 +118,7 @@ renderer.stopOverlay(101);
 | **ticker** | `<iframe>` | GetResource | Data feeds with dynamic cycling |
 | **pdf** | `<canvas>` | Media file | PDF.js multi-page cycling. Page indicator. Time-per-page = duration / pages |
 | **webpage** | `<iframe>` | Direct URL | modeId=1 (URL), modeId=0 (GetResource) |
+| **htmlpackage** | `<iframe>` | .htz archive | Opens `nominatedFile` (default `index.html`). Needs the local server (`@xiboplayer/proxy`), which reads the files from the archive |
 | **clock** | `<iframe>` | GetResource | Digital/analogue variants |
 | **calendar** | `<iframe>` | GetResource | Calendar widget HTML |
 | **weather** | `<iframe>` | GetResource | Weather service HTML |

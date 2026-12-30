@@ -41,6 +41,7 @@
 | Weather | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
 | Calendar | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
 | Embedded | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
+| HTML package | ✅ Yes | ❌ No | ✅ Yes | ✅ With the local server |
 | Shell command | ❌ No | ✅ Yes | ❌ No | ⚠️ N/A (browser) |
 | **Transitions** | | | | |
 | Fade in/out | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
