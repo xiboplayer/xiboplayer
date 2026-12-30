@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- **The local server checks certificates** unless `relaxSslCerts` is `true` in config.json (the boolean, not the text `"true"`). Before upgrading a player whose CMS has a self-signed or private certificate, install that certificate on the computer or set `relaxSslCerts`. A request that fails now says why, for example `The certificate of cms.example.com is not accepted (DEPTH_ZERO_SELF_SIGNED_CERT)`.
+
 ## 0.7.24 (2026-09-05)
 
 ### Build
