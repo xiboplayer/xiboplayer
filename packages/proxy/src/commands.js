@@ -43,12 +43,12 @@ function findCommandStrings(value) {
 }
 
 /**
- * The HTTP commands in the CMS's answer to a display registration, over SOAP
+ * The commands in the CMS's answer to a display registration, over SOAP
  * (the XML of the display inside the XML of the envelope) or REST (JSON).
  * @param {string} text
  * @returns {Set<string>|null} null if this is not such an answer
  */
-export function readHttpCommands(text) {
+export function readCommands(text) {
   let found;
   if (/^\s*\{/.test(text)) {
     try { found = findCommandStrings(JSON.parse(text)); } catch { return null; }
@@ -57,21 +57,21 @@ export function readHttpCommands(text) {
     const pattern = /<commandString>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]*))<\/commandString>|\bcommandString="([^"]*)"/g;
     found = [...unescapeXml(text).matchAll(pattern)].map(([, cdata, element, attribute]) => cdata ?? unescapeXml(element ?? attribute));
   }
-  return new Set(found.map(normalizeCommand).filter((command) => command.startsWith('http|')));
+  return new Set(found.map(normalizeCommand).filter(Boolean));
 }
 
 /**
- * The HTTP commands written in the shell command widgets of a layout, one per
+ * The commands written in the shell command widgets of a layout, one per
  * platform and URL encoded by PHP, which writes a space as "+".
  * @param {string} xlf
  * @returns {Set<string>}
  */
-export function readLayoutHttpCommands(xlf) {
+export function readLayoutCommands(xlf) {
   const options = xlf.matchAll(/<((?:global|android|linux|tizen|webos|windows|chromeos)Command)>([^<]*)<\/\1>/g);
   const found = [...options].map(([, , text]) => {
     try { return decodeURIComponent(unescapeXml(text).replace(/\+/g, ' ')); } catch { return ''; }
   });
-  return new Set(found.map(normalizeCommand).filter((command) => command.startsWith('http|')));
+  return new Set(found.map(normalizeCommand).filter(Boolean));
 }
 
 /**

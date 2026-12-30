@@ -1451,6 +1451,15 @@ describe('PlayerCore', () => {
       });
     });
 
+    it('should say which layout a native command comes from', async () => {
+      const spy = createSpy();
+      core.on('execute-native-command', spy);
+
+      await core.executeCommand('reboot', { reboot: { commandString: 'shell|reboot', layoutId: 7 } });
+
+      expect(spy).toHaveBeenCalledWith({ code: 'reboot', commandString: 'shell|reboot', layoutId: 7 });
+    });
+
     it('should use value property as fallback when commandString is absent', async () => {
       const spy = createSpy();
       core.on('command-result', spy);

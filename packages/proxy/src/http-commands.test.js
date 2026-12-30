@@ -42,7 +42,7 @@ beforeEach(async () => {
   });
   deviceUrl = `http://localhost:${await listen(device)}`;
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'http-commands-'));
-  server = http.createServer(createProxyApp({ pwaPath: os.tmpdir(), dataDir, pwaConfig: { cmsUrl } }));
+  server = http.createServer(createProxyApp({ pwaPath: os.tmpdir(), dataDir, allowShellCommands: true, pwaConfig: { cmsUrl } }));
   port = await listen(server, '0.0.0.0');
 });
 afterEach(() => {
@@ -226,6 +226,25 @@ describe('commands written in a layout', () => {
       expect((await runFrom(id)).status, JSON.stringify(id)).toBe(403);
     }
     expect(seen).toEqual([]);
+  });
+
+  it('are run if they are shell commands that the CMS wrote', async () => {
+    const shell = (layoutId, commandString) => post('/shell-command', { commandString, layoutId });
+    layouts[7] = layoutWith('shell|echo "a|b" && echo <c>');
+    await download();
+    expect((await shell(7, 'shell|echo "a|b" && echo d')).status).toBe(403);
+    expect((await shell(undefined, 'shell|echo "a|b" && echo d')).status).toBe(403);
+
+    layouts[7] = layoutWith('shell|echo "a|b"');
+    await store('<layout/>'); // the stored copy is no longer the CMS's
+    await store(layouts[7]);
+    expect((await shell(7, 'shell|echo "a|b"')).status).toBe(403);
+
+    layouts[9] = layoutWith('shell|echo "a|b"');
+    await post('/player/api/v2/layouts/9', undefined, { method: 'GET' });
+    expect((await shell(9, 'shell|echo "a|b"')).json()).toMatchObject({ success: true, stdout: 'a|b' });
+    expect((await shell(8, 'shell|echo "a|b"')).status).toBe(403);
+    expect((await shell(undefined, 'shell|echo "a|b"')).status).toBe(403);
   });
 
   it('must be HTTP commands that can be decoded', async () => {

@@ -225,7 +225,7 @@ OFFLINE FALLBACK:
 | `screenshot-request` | -- | XMR requested screenshot |
 | `revert-to-schedule` | -- | Layout override ended |
 | `overlay-layout-request` | `(layoutId)` | Overlay layout requested |
-| `execute-native-command` | `({ code, commandString })` | Non-HTTP command for platform |
+| `execute-native-command` | `({ code, commandString, layoutId })` | Non-HTTP command for platform; `layoutId` when it is written in a widget of that layout |
 | `scheduled-command` | `(command)` | Scheduled command ready |
 | `submit-stats-request` | -- | Submit proof-of-play stats |
 | `submit-logs-request` | -- | Submit player logs |
