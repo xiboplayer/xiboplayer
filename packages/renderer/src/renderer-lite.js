@@ -320,6 +320,7 @@ export class RendererLite {
     this.layoutEndEmitted = false; // Prevents double layoutEnd on stop after timer
     this._deferredTimerLayoutId = null; // Set when timer is deferred for dynamic layouts
     this._deferredTimerFallback = null; // Safety timeout: starts layout timer if metadata never arrives
+    this._timerWait = null; // Set while the layout timer waits for the first widgets
     this._paused = false;
     this._layoutTimerStartedAt = null;  // Date.now() when layout timer started
     this._layoutTimerDurationMs = null; // Total layout duration in ms
@@ -1687,6 +1688,16 @@ export class RendererLite {
   }
 
   /**
+   * Tell the player that a widget has nothing to show, so that the CMS hears of it.
+   * @param {Object} widget
+   * @param {Object} region
+   * @param {Error} error
+   */
+  _reportWidgetError(widget, region, error) {
+    this.emit('error', { type: 'widgetError', error, message: error?.message, widgetId: widget.id, regionId: region.id });
+  }
+
+  /**
    * Position a widget element to fill its region (hidden by default).
    * @param {HTMLElement} element
    */
@@ -2166,6 +2177,7 @@ export class RendererLite {
    * @param {Object} layout - Layout config with .duration
    */
   async startLayoutTimerWhenReady(layoutId, layout) {
+    this._timerWait = null; // an earlier wait may no longer start its timer
     if (!layout || layout.duration <= 0) return;
 
     // Collect readiness promises for each region's first (current) widget
@@ -2181,7 +2193,15 @@ export class RendererLite {
 
     if (readyPromises.length > 0) {
       this.log.info(`Waiting for ${readyPromises.length} widget(s) to be ready before starting layout timer...`);
+      const wait = { layoutId };
+      this._timerWait = wait;
       await Promise.all(readyPromises);
+      // The layout was stopped, swapped or started again while we were waiting
+      if (this._timerWait !== wait) {
+        this.log.info(`Layout ${layoutId} no longer waits for its widgets — skipping timer`);
+        return;
+      }
+      this._timerWait = null;
       this.log.info(`All widgets ready — starting layout timer`);
     }
 
@@ -3320,7 +3340,10 @@ export class RendererLite {
    * - One canvas is created and reused for all pages (no DOM churn)
    * - Each page is rendered sequentially (avoids concurrent render errors)
    * - page.cleanup() releases PDF.js internal page buffers after each render
-   * - pdf.destroy() releases the entire document on widget teardown
+   * - loadingTask.destroy() releases the entire document on widget teardown
+   *
+   * When the file cannot be shown the region stays empty: the reason goes to
+   * the log and to the CMS, never to the public in front of the screen.
    * - Active renderTask is cancelled on cleanup to prevent stale renders
    */
   async renderPdf(widget, region) {
@@ -3342,7 +3365,7 @@ export class RendererLite {
         window.pdfjsLib.GlobalWorkerOptions.workerSrc = `${window.location.origin}${basePath}pdf.worker.min.mjs`;
       } catch (error) {
         this.log.error('PDF.js not available:', error);
-        container.innerHTML = '<div style="color:white;padding:20px;text-align:center;">PDF viewer unavailable</div>';
+        this._reportWidgetError(widget, region, error);
         container.style.opacity = '1';
         return container;
       }
@@ -3354,8 +3377,9 @@ export class RendererLite {
       : '';
 
     // Render PDF with multi-page cycling
+    let loadingTask = null;
     try {
-      const loadingTask = window.pdfjsLib.getDocument(pdfUrl);
+      loadingTask = window.pdfjsLib.getDocument({ url: pdfUrl });
       const pdf = await loadingTask.promise;
       const totalPages = pdf.numPages;
       const duration = widget.duration || 60;
@@ -3453,12 +3477,16 @@ export class RendererLite {
         container._pdfCleanup();
         canvas.width = 0;
         canvas.height = 0;
-        pdf.destroy();
+        const task = loadingTask;
+        loadingTask = null;
+        task?.destroy().catch((error) => this.log.warn('PDF was not closed cleanly:', error));
       };
 
     } catch (error) {
       this.log.error('PDF render failed:', error);
-      container.innerHTML = '<div style="color:white;padding:20px;text-align:center;">Failed to load PDF</div>';
+      this._reportWidgetError(widget, region, error);
+      container.replaceChildren();
+      loadingTask?.destroy().catch(() => {});
     }
 
     container.style.opacity = '1';
@@ -4293,12 +4321,13 @@ export class RendererLite {
   }
 
   /**
-   * Check if the layout timer is active (running or deferred waiting for metadata).
+   * Check if the layout timer is active: running, waiting for the first
+   * widgets (at most ten seconds each) or deferred waiting for metadata.
    * Used to detect stalled layouts that need timer restart.
    * @returns {boolean}
    */
   hasActiveLayoutTimer() {
-    return this.layoutTimer !== null || this._deferredTimerLayoutId !== null;
+    return this.layoutTimer !== null || this._timerWait !== null || this._deferredTimerLayoutId !== null;
   }
 
   /**
@@ -4324,9 +4353,11 @@ export class RendererLite {
   }
 
   /**
-   * Clear all layout-level timers (layout duration, preload, preload retry).
+   * Clear all layout-level timers (layout duration, preload, preload retry)
+   * and the wait for the first widgets.
    */
   _clearLayoutTimers() {
+    this._timerWait = null;
     if (this.layoutTimer) {
       clearTimeout(this.layoutTimer);
       this.layoutTimer = null;

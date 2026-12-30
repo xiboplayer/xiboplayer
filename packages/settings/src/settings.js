@@ -185,16 +185,25 @@ export class DisplaySettings extends EventEmitter {
   }
 
   /**
-   * Parse collection interval (seconds)
+   * Parse collection interval (seconds).
+   *
+   * The CMS sends the chosen interval minus a few seconds, different for each
+   * display, so that they do not all collect together: "1 minute" arrives as
+   * 57. A value under the minimum therefore means "as often as allowed", not
+   * "no value".
+   *
    * @param {*} value - Raw value from CMS
-   * @returns {number} Collection interval in seconds
+   * @returns {number} Collection interval in seconds, always 60..86400
    */
   parseCollectInterval(value) {
     const interval = parseInt(value, 10);
 
-    // Validate range (minimum 60s, maximum 86400s = 24h)
-    if (isNaN(interval) || interval < 60) {
-      return 300; // 5 minutes default
+    if (isNaN(interval) || interval <= 0) {
+      return 300; // no usable value: 5 minutes
+    }
+
+    if (interval < 60) {
+      return 60;
     }
 
     if (interval > 86400) {

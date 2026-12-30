@@ -117,9 +117,28 @@ describe('DisplaySettings', () => {
     });
 
     it('should enforce minimum interval (60 seconds)', () => {
-      expect(settings.parseCollectInterval(30)).toBe(300);
+      expect(settings.parseCollectInterval(30)).toBe(60);
+      expect(settings.parseCollectInterval(1)).toBe(60);
+    });
+
+    it('keeps "1 minute" when the CMS has taken some seconds off', () => {
+      for (const sent of ['60', '59', '57', 51]) {
+        expect(settings.parseCollectInterval(sent)).toBe(60);
+      }
+    });
+
+    it('should use the default when there is no usable interval', () => {
       expect(settings.parseCollectInterval(0)).toBe(300);
       expect(settings.parseCollectInterval(-100)).toBe(300);
+    });
+
+    it('always gives a whole number between 60 and 86400', () => {
+      for (const value of [-1, 0, 1, 59, 60, 61, 299.9, 86400, 86401, 1e12, '', 'x', '57s', null, {}, []]) {
+        const interval = settings.parseCollectInterval(value);
+        expect(Number.isInteger(interval)).toBe(true);
+        expect(interval).toBeGreaterThanOrEqual(60);
+        expect(interval).toBeLessThanOrEqual(86400);
+      }
     });
 
     it('should enforce maximum interval (24 hours)', () => {

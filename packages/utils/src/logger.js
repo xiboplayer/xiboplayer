@@ -124,6 +124,24 @@ const globalConfig = {
 // Track whether the level was set by a local override (URL param / localStorage)
 let hasLocalOverride = false;
 
+/**
+ * Log level of the player's configuration file. The local server writes that
+ * configuration to `xibo_cms:<id>` of the active CMS; `xibo_config` is the
+ * older place.
+ * @returns {string|null}
+ */
+function readConfigLevel() {
+  const activeCms = localStorage.getItem('xibo_active_cms');
+  const keys = activeCms ? [`xibo_cms:${activeCms}`, 'xibo_config'] : ['xibo_config'];
+  for (const key of keys) {
+    try {
+      const level = JSON.parse(localStorage.getItem(key) || '{}')?.logLevel;
+      if (level) return level;
+    } catch (_) { /* damaged entry: try the next place */ }
+  }
+  return null;
+}
+
 // Set global level from environment or localStorage
 // Default: WARNING (production-safe). Use ?logLevel=DEBUG for development,
 // or let the CMS override via applyCmsLogLevel().
@@ -132,12 +150,7 @@ if (typeof window !== 'undefined') {
   const urlLevel = urlParams.get('logLevel');
   const storageLevel = localStorage.getItem('xibo_log_level');
 
-  // Also check config-injected logLevel (proxy writes xibo_config to localStorage)
-  let configLevel = null;
-  try {
-    const cfg = JSON.parse(localStorage.getItem('xibo_config') || '{}');
-    configLevel = cfg.logLevel || null;
-  } catch (_) {}
+  const configLevel = readConfigLevel();
 
   if (urlLevel) {
     globalConfig.setGlobalLevel(urlLevel);
