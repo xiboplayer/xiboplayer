@@ -28,6 +28,7 @@ import { getHardwareConfig } from './hardware.js';
 import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { registerConnectorRelay } from './connector-relay.js';
+import { registerHtmlPackages } from './html-package.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
@@ -1003,6 +1004,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const storedAs = [req.params.storedAs].flat().pop();
     headFromStore(req, res, `${STORE_PREFIX}/media/file/${storedAs}`, 'application/octet-stream');
   });
+
+  registerHtmlPackages(app, { getStore: () => store, storeKey: (storedAs) => `${STORE_PREFIX}/media/file/${storedAs}`, startFileAnswer, log: logStore });
 
   // Media by numeric ID (legacy): {PLAYER_API}/media/:id
   app.get(`${PLAYER_API}/media/:id`, (req, res) => {
