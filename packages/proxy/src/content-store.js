@@ -36,10 +36,17 @@ import { createLogger } from '@xiboplayer/utils';
 const log = createLogger('ContentStore');
 
 /**
- * Sanitize a store key into a safe relative path.
- * Accepts CMS URL paths (${PLAYER_API}/media/42). Strips leading slashes only.
+ * Turn a store key into a path relative to the store.
+ * Accepts CMS URL paths (${PLAYER_API}/media/42) and strips leading slashes.
+ * A key never leads out of the store: one that would is refused, and Express
+ * answers 400 because of the error's status.
+ * @param {string} key
+ * @returns {string}
  */
-function keyToRelative(key) {
+export function keyToRelative(key) {
+  if (key.includes('\0') || key.split(/[/\\]/).includes('..')) {
+    throw Object.assign(new Error('Invalid store key'), { status: 400 });
+  }
   return key.replace(/^\/+/, '');
 }
 

@@ -21,6 +21,20 @@ describe('ContentStore', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  describe('keys', () => {
+    it.each(['../out', 'media/../../out', '/media/..', 'media\\..\\..\\out', 'media/a\0b'])('refuses %j', (key) => {
+      expect(() => store.put(key, Buffer.from('x'), { contentType: 'text/plain', size: 1 })).toThrow('Invalid store key');
+      expect(() => store.has(key)).toThrow('Invalid store key');
+      expect(() => store.delete(key)).toThrow('Invalid store key');
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+    });
+
+    it('accepts names that only contain dots', () => {
+      store.put('media/file/a..b.png', Buffer.from('x'), { contentType: 'image/png', size: 1 });
+      expect(store.has('media/file/a..b.png').exists).toBe(true);
+    });
+  });
+
   describe('put/has/get', () => {
     it('should store and retrieve a buffer', () => {
       const key = 'media/file/test.png';
