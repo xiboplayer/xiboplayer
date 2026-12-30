@@ -537,6 +537,11 @@ class PwaPlayer {
       this.displaySettings = new DisplaySettings();
       log.info('Display settings manager initialized');
 
+      // The hours of the day parts are in the time zone of the display
+      this.displaySettings.on('settings-applied', () => {
+        this.renderer.setTimeZone(this.displaySettings.getTimeZone());
+      });
+
       // Size and position of the player from the display profile
       let appliedArea = '';
       this.displaySettings.on('settings-applied', () => {

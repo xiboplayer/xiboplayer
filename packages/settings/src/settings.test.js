@@ -33,6 +33,16 @@ describe('DisplaySettings', () => {
       expect(result.settings.collectInterval).toBe(300);
     });
 
+    it('should read the time zone of the display', () => {
+      expect(settings.getTimeZone()).toBeNull();
+      settings.applySettings({ displayTimeZone: 'Europe/Madrid' });
+      expect(settings.getTimeZone()).toBe('Europe/Madrid');
+      settings.applySettings({ DisplayTimeZone: 'Asia/Tokyo' });
+      expect(settings.getTimeZone()).toBe('Asia/Tokyo');
+      settings.applySettings({ displayTimeZone: '' });
+      expect(settings.getTimeZone()).toBeNull();
+    });
+
     it('should apply all settings from CMS response', () => {
       const cmsSettings = {
         collectInterval: 600,

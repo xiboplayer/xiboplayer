@@ -27,6 +27,7 @@ export class PlayConditions {
   constructor({ log, onCheck }) {
     this._log = log;
     this._onCheck = onCheck;
+    this._givenTimeZone = '';
     this._timeZone = '';
     this._timer = null;
     this._parts = new Map(); // value of xp:day-part => parsed
@@ -35,6 +36,8 @@ export class PlayConditions {
   /** @param {string|null|undefined} name - IANA name; empty for the time zone of the computer */
   setTimeZone(name) {
     let timeZone = name || '';
+    if (timeZone === this._givenTimeZone) return;
+    this._givenTimeZone = timeZone;
     try {
       minutesOfDay(new Date(), timeZone);
     } catch (_err) {

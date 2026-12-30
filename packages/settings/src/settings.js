@@ -58,6 +58,7 @@ export class DisplaySettings extends EventEmitter {
 
       // Display info
       displayName: 'Unknown Display',
+      displayTimeZone: null, // IANA name; null = the one of the computer
       sizeX: 1920,
       sizeY: 1080,
 
@@ -112,6 +113,7 @@ export class DisplaySettings extends EventEmitter {
     // Handle both lowercase and CamelCase (uppercase first letter)
     this.settings.collectInterval = this.parseCollectInterval(settings.collectInterval || settings.CollectInterval);
     this.settings.displayName = settings.displayName || settings.DisplayName || this.settings.displayName;
+    this.settings.displayTimeZone = (settings.displayTimeZone ?? settings.DisplayTimeZone ?? this.settings.displayTimeZone) || null;
     this.settings.sizeX = parseInt(settings.sizeX || settings.SizeX || this.settings.sizeX);
     this.settings.sizeY = parseInt(settings.sizeY || settings.SizeY || this.settings.sizeY);
     this.settings.playerArea = {
@@ -253,6 +255,14 @@ export class DisplaySettings extends EventEmitter {
    */
   getDisplayName() {
     return this.settings.displayName;
+  }
+
+  /**
+   * Get the time zone of the display
+   * @returns {string|null} IANA name; null to use the one of the computer
+   */
+  getTimeZone() {
+    return this.settings.displayTimeZone;
   }
 
   /**

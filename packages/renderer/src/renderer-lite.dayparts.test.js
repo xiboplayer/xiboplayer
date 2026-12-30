@@ -337,6 +337,13 @@ describe('RendererLite — day parts', () => {
     expect(onScreen('stage')).toEqual(['frame', 'paella']);
   });
 
+  it('warns once about an unknown time zone, which comes again with every collection', () => {
+    const warn = vi.spyOn(renderer.log, 'warn');
+    renderer.setTimeZone('Mars/Base');
+    renderer.setTimeZone('Mars/Base');
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves no timer behind', async () => {
     clock('08:00:00');
     await play({ menu: [['coffee', '07:00-11:00'], ['paella', '13:00-16:00']] });
