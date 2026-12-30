@@ -480,4 +480,61 @@ describe('Logger', () => {
       expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('Level at start', () => {
+    const levelAtStart = async (stored) => {
+      localStorage.clear();
+      for (const [key, value] of Object.entries(stored)) {
+        localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+      }
+      vi.resetModules();
+      const fresh = await import('./logger.js');
+      return { level: fresh.getLogLevel(), logger: fresh };
+    };
+
+    afterEach(() => {
+      localStorage.clear();
+      vi.resetModules();
+    });
+
+    it('is WARNING when nothing is configured', async () => {
+      expect((await levelAtStart({})).level).toBe('WARNING');
+    });
+
+    it('comes from the configuration of the active CMS', async () => {
+      const { level, logger } = await levelAtStart({
+        xibo_active_cms: 'cms-a',
+        'xibo_cms:cms-a': { logLevel: 'DEBUG' },
+        'xibo_cms:cms-b': { logLevel: 'ERROR' }
+      });
+      expect(level).toBe('DEBUG');
+      // the choice made on this machine wins over the CMS
+      logger.applyCmsLogLevel('error');
+      expect(logger.getLogLevel()).toBe('DEBUG');
+    });
+
+    it('comes from the older place when the active CMS has none', async () => {
+      expect((await levelAtStart({
+        xibo_active_cms: 'cms-a',
+        'xibo_cms:cms-a': { logLevel: '' },
+        xibo_config: { logLevel: 'INFO' }
+      })).level).toBe('INFO');
+    });
+
+    it('survives damaged entries', async () => {
+      expect((await levelAtStart({
+        xibo_active_cms: 'cms-a',
+        'xibo_cms:cms-a': '{not json',
+        xibo_config: 'null'
+      })).level).toBe('WARNING');
+    });
+
+    it('prefers the level stored by hand', async () => {
+      expect((await levelAtStart({
+        xibo_log_level: 'ERROR',
+        xibo_active_cms: 'cms-a',
+        'xibo_cms:cms-a': { logLevel: 'DEBUG' }
+      })).level).toBe('ERROR');
+    });
+  });
 });
