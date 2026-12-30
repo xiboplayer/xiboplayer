@@ -1227,7 +1227,7 @@ class PwaPlayer {
           const resp = await fetch('/shell-command', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ commandString: data.commandString }),
+            body: JSON.stringify({ commandString: data.commandString, layoutId: data.layoutId }),
           });
           result = await resp.json();
         } catch (err: any) {

@@ -1659,7 +1659,7 @@ export class PlayerCore extends EventEmitter {
       // Emit event for platform layer (Electron/Chromium) to handle native commands
       // (shell, RS232, Android intent, etc.)
       log.info('Delegating non-HTTP command to platform layer:', commandCode);
-      this.emit(E.EXECUTE_NATIVE_COMMAND, { code: commandCode, commandString });
+      this.emit(E.EXECUTE_NATIVE_COMMAND, { code: commandCode, commandString, layoutId: command.layoutId });
     }
   }
 
