@@ -20,6 +20,7 @@ import cors from 'cors';
 
 const execPromise = promisify(exec);
 import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
+import { isNamedCmsFile } from './cms-files.js';
 import { ContentStore } from './content-store.js';
 import { openStream, readText, rewritePlaylist, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
@@ -860,7 +861,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         // Read chunk metadata from custom headers (set by DownloadTask)
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
         const meta = {
-          contentType, md5: wantedMd5 || null, fromCms: httpOrigin(fullUrl) === httpOrigin(cmsUrl),
+          contentType, md5: wantedMd5 || null, fromCms: isNamedCmsFile(storeKey, { cmsUrl, directUrl, soapFile }),
         };
 
         if (chunkIndex !== undefined) {
@@ -1336,8 +1337,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // The player stores layouts again after reading them: same content, same version
     const body = Buffer.from(req.body); // XML arrives as text
     const current = store.getPath(key);
-    const md5 = current && fs.readFileSync(current).equals(body) ? store.getMetadata(key)?.md5 : null;
-    store.put(key, body, { contentType, size: body.length, md5 });
+    const known = current && fs.readFileSync(current).equals(body) ? store.getMetadata(key) : null;
+    store.put(key, body, { contentType, size: body.length, md5: known?.md5, fromCms: known?.fromCms });
     logStore.info(`PUT: ${key} (${body.length} bytes)`);
     res.json({ ok: true });
   });

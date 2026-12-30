@@ -14,7 +14,7 @@ import { createProxyApp } from './proxy.js';
 
 const realFetch = global.__nativeFetch || globalThis.fetch;
 const DEPENDENCIES = '/player/api/v2/dependencies';
-let cms, scripts, api, apiUrl, other, otherUrl, seen, answer, server, port, dataDir, log;
+let cms, cmsUrl, scripts, api, apiUrl, other, otherUrl, seen, answer, server, port, dataDir, log;
 registerLogSink((entry) => log?.push(entry.args.map(String).join(' ')));
 
 const listen = (s) => new Promise((resolve) => { s.listen(0, 'localhost', () => resolve(s.address().port)); });
@@ -51,9 +51,10 @@ beforeEach(async () => {
   other = recorder('other');
   apiUrl = `http://localhost:${await listen(api)}`;
   otherUrl = `http://localhost:${await listen(other)}`;
+  cmsUrl = `http://localhost:${await listen(cms)}`;
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'connector-relay-'));
   server = http.createServer(createProxyApp({
-    pwaPath: os.tmpdir(), dataDir, pwaConfig: { cmsUrl: `http://localhost:${await listen(cms)}` },
+    pwaPath: os.tmpdir(), dataDir, pwaConfig: { cmsUrl },
   }));
   port = await listen(server);
 });
@@ -124,6 +125,23 @@ describe('POST /data-connector/request', () => {
     seen = [];
     expect((await relay({ script: 'dataSet_6.js', url: `${otherUrl}/x` })).status).toBe(403);
     expect(seen).toEqual([]);
+  });
+
+  it('does not trust another file of the CMS stored under the name of a script', async () => {
+    scripts['xmds.php?type=M&itemId=6'] = `'${otherUrl}'`;
+    const headers = { 'X-Cms-Download-Url': `${cmsUrl}/xmds.php?type=M&itemId=6` };
+    expect((await request('GET', `${DEPENDENCIES}/dataSet_6.js`, undefined, headers)).text).toContain(otherUrl);
+    expect((await relay({ script: 'dataSet_6.js', url: `${otherUrl}/x` })).status).toBe(403);
+  });
+
+  it('still trusts a script that the player stores again without changes', async () => {
+    const script = `'${apiUrl}'`;
+    await download('dataSet_3.js', script);
+    const store = (text) => request('PUT', '/store/player/api/v2/dependencies/dataSet_3.js', text, { 'Content-Type': 'text/plain' });
+    await store(script);
+    expect((await relay({ script: 'dataSet_3.js', url: `${apiUrl}/x` })).status).toBe(200);
+    await store(`${script} '${otherUrl}'`);
+    expect((await relay({ script: 'dataSet_3.js', url: `${apiUrl}/x` })).status).toBe(403);
   });
 
   it('never asks the local server itself', async () => {
