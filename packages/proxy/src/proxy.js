@@ -25,7 +25,7 @@ import { openStream, readText, rewritePlaylist, streamType } from './stream-fetc
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
-import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
+import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 import { createOutgoing } from './upstream-proxy.js';
@@ -433,7 +433,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (contentType) res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
       const responseText = await response.text();
-      if (configured) rememberHttpCommands(responseText);
+      if (configured) rememberCommands(responseText);
       res.status(response.status).send(responseText);
       logProxy.info(`${response.status} (${responseText.length} bytes)`);
     } catch (error) {
@@ -481,6 +481,21 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // on the HTTP server; nothing is logged, on purpose.
   app.post('/heartbeat', (_req, res) => res.status(204).end());
 
+  // ─── Commands of the CMS ─────────────────────────────────────────
+  // The page names a command by its text. Only those in the last registration
+  // answer of the CMS are run or sent, exactly as the CMS wrote them.
+  let cmsCommands = new Set();
+  function rememberCommands(answer) {
+    cmsCommands = readCommands(answer) ?? cmsCommands;
+  }
+
+  /** @returns {string|undefined} the CMS's own text of the command, undefined if it sent no such command */
+  function findCmsCommand(commandString) {
+    if (typeof commandString !== 'string') return undefined;
+    const asked = normalizeCommand(commandString);
+    return [...cmsCommands].find((command) => command === asked);
+  }
+
   // ─── Shell Command Execution (#202) ─────────────────────────────
   // Execute native shell commands from CMS (widget/display commands).
   // Gated by allowShellCommands option (default: false).
@@ -490,7 +505,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       logServer.warn('Shell command rejected (allowShellCommands: false)');
       return res.json({ success: false, reason: 'Shell commands disabled' });
     }
-    const { cmd, reason } = parseCommand(req.body?.commandString);
+    const command = findCmsCommand(req.body?.commandString);
+    if (command === undefined) {
+      logServer.warn('Shell command refused: not one the CMS has sent');
+      return res.status(403).json({ success: false, reason: 'Not a command from the CMS' });
+    }
+    const { cmd, reason } = parseCommand(command);
     if (!cmd) return res.json({ success: false, reason });
 
     const label = commandLabel(cmd);
@@ -507,18 +527,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // ─── HTTP commands ────────────────────────────────────────────────
   // CMS commands of the form "http|address|type|options" go to devices, mostly
-  // on the local network, that a page cannot reach because of CORS. The page
-  // names the command; only those in the last registration answer of the CMS
-  // are sent, exactly as the CMS wrote them.
-  let httpCommands = new Set();
-  function rememberHttpCommands(answer) {
-    httpCommands = readHttpCommands(answer) ?? httpCommands;
-  }
-
+  // on the local network, that a page cannot reach because of CORS.
   app.post('/http-command', async (req, res) => {
-    const { commandString } = req.body || {};
-    const command = typeof commandString === 'string' ? normalizeCommand(commandString) : '';
-    if (!httpCommands.has(command)) {
+    const command = findCmsCommand(req.body?.commandString);
+    if (!command?.startsWith('http|')) {
       logServer.warn('HTTP command refused: not one the CMS has sent');
       return res.status(403).json({ error: 'Not a command from the CMS' });
     }
@@ -1241,7 +1253,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       res.status(response.status);
       if (req.method === 'POST' && req.path === `${PLAYER_API}/displays`) {
         const text = await response.text();
-        rememberHttpCommands(text);
+        rememberCommands(text);
         return res.send(text);
       }
       if (response.body) {
