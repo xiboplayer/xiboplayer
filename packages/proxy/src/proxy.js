@@ -1532,9 +1532,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
  * @param {number} [options.port=8765]
  * @param {string} options.pwaPath
  * @param {string} [options.appVersion='0.0.0']
+ * @param {boolean} [options.relaxSslCerts] — accept any CMS certificate; default: relaxSslCerts in config.json, else false
  * @returns {Promise<{ server: import('http').Server, port: number }>}
  */
-export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false, relaxSslCerts = true, syncSecret, syncGroupId, isLead, displayId } = {}) {
+export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false, relaxSslCerts, syncSecret, syncGroupId, isLead, displayId } = {}) {
+  // Certificates are checked unless config.json (or the shell) says otherwise
+  relaxSslCerts ??= !!configFilePath && loadConfigFile(configFilePath).config?.relaxSslCerts === true;
   if (relaxSslCerts) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   const app = createProxyApp({ pwaPath, appVersion, pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands });
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
