@@ -4,8 +4,10 @@
 //
 // A network that reaches the CMS only through an HTTP proxy, with a login.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import http from 'http';
+import https from 'https';
 import os from 'os';
 import path from 'path';
 import { registerLogSink } from '@xiboplayer/utils';
@@ -147,5 +149,47 @@ describe('createOutgoing', () => {
     const outgoing = createOutgoing(undefined);
     expect(outgoing.usesProxy(new URL('https://cms.example.com'))).toBe(false);
     expect(await (await outgoing.fetch(localUrl)).text()).toBe('direct');
+  });
+});
+
+describe('a request that fails', () => {
+  let cms;
+  afterEach(() => { close(cms); cms = undefined; });
+
+  /** A CMS with a certificate that this computer does not know. */
+  async function selfSigned() {
+    const [key, cert] = ['key.pem', 'cert.pem'].map((name) => path.join(dir, name));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+    cms = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (_req, res) => res.end('ok'));
+    return (await listen(cms)).replace('http:', 'https:');
+  }
+
+  it('says that the certificate is the problem and where to read about it, in the answer and in the log', async () => {
+    const cmsUrl = await selfSigned();
+    await start({ cmsUrl }, undefined);
+    const { status, text } = await ask('/player/api/v2/health');
+    expect(status).toBe(502);
+    for (const place of [text, log.join('\n')]) {
+      expect(place).toContain(`The certificate of ${new URL(cmsUrl).host} is not accepted (DEPTH_ZERO_SELF_SIGNED_CERT)`);
+      expect(place).toContain('CONFIG.md');
+    }
+  });
+
+  it('keeps the original reason of other errors', async () => {
+    const { fetch } = createOutgoing(undefined);
+    close(local);
+    await expect(fetch(localUrl)).rejects.toMatchObject({
+      name: 'TypeError', message: 'fetch failed (ECONNREFUSED)', cause: { code: 'ECONNREFUSED' },
+    });
+  });
+
+  it('leaves a request that was given up as it is', async () => {
+    const { fetch } = createOutgoing(undefined);
+    await expect(fetch(localUrl, { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+    const silent = http.createServer(() => {});
+    const url = await listen(silent);
+    await expect(fetch(url, { signal: AbortSignal.timeout(50) })).rejects.toMatchObject({ name: 'TimeoutError' });
+    close(silent);
   });
 });

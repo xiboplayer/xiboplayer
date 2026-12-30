@@ -2,8 +2,10 @@
 // Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
 // @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'fs';
 import http from 'http';
 import os from 'os';
+import path from 'path';
 import { registerLogSink } from '@xiboplayer/utils';
 import { advertiseSyncService } from './discovery.js';
 import { startServer } from './proxy.js';
@@ -59,14 +61,27 @@ describe('startServer', () => {
   });
 
   it('says once that certificates are not checked', async () => {
-    await start();
+    await start({ relaxSslCerts: true });
     expect(process.env[TLS]).toBe('0');
     expect(messages('warning').filter((m) => m.includes('certificates'))).toHaveLength(1);
   });
 
-  it('does not say so when they are checked', async () => {
-    await start({ relaxSslCerts: false });
+  it.each([[undefined], [false]])('checks certificates when relaxSslCerts is %s', async (relaxSslCerts) => {
+    await start({ relaxSslCerts });
     expect(process.env[TLS]).toBeUndefined();
     expect(messages('warning')).toEqual([]);
+  });
+
+  it.each([
+    [{ relaxSslCerts: true }, '0'],
+    [{ relaxSslCerts: false }, undefined],
+    [{}, undefined],
+  ])('follows config.json %j when the shell passes nothing', async (config, expected) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-tls-'));
+    const configFilePath = path.join(dir, 'config.json');
+    fs.writeFileSync(configFilePath, JSON.stringify(config));
+    await start({ pwaPath: dir, configFilePath });
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(process.env[TLS]).toBe(expected);
   });
 });

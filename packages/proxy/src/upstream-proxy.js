@@ -27,6 +27,29 @@ localNetwork.addAddress('::1', 'ipv6');
 localNetwork.addSubnet('fc00::', 7, 'ipv6');
 localNetwork.addSubnet('fe80::', 10, 'ipv6');
 
+const CERTIFICATE_ERROR = /^(CERT_|ERR_TLS_CERT_|UNABLE_TO_(GET_ISSUER|VERIFY)|DEPTH_ZERO_|SELF_SIGNED_|INVALID_(CA|PURPOSE)$|HOSTNAME_MISMATCH$)/;
+
+/**
+ * fetch() only says "fetch failed" and keeps the reason in `cause`. Put it in the message,
+ * which is what the log and the page show.
+ *
+ * @param {typeof fetch} send
+ * @returns {typeof fetch}
+ */
+const withReason = (send) => async (url, options) => {
+  try {
+    return await send(url, options);
+  } catch (error) {
+    const reason = error?.cause?.code || error?.cause?.message;
+    if (CERTIFICATE_ERROR.test(reason)) {
+      error.message = `The certificate of ${new URL(url).host} is not accepted (${reason}), see "TLS Certificates" in CONFIG.md`;
+    } else if (reason) {
+      error.message += ` (${reason})`;
+    }
+    throw error;
+  }
+};
+
 /**
  * How the local server sends requests. Throws if the setting is not valid.
  *
@@ -35,7 +58,7 @@ localNetwork.addSubnet('fe80::', 10, 'ipv6');
  */
 export function createOutgoing(httpProxy) {
   if (httpProxy == null) {
-    return { proxy: null, usesProxy: () => false, fetch: (...args) => globalThis.fetch(...args) };
+    return { proxy: null, usesProxy: () => false, fetch: withReason((...args) => globalThis.fetch(...args)) };
   }
 
   const { protocol, origin } = URL.canParse(httpProxy.url) ? new URL(httpProxy.url) : {};
@@ -69,7 +92,7 @@ export function createOutgoing(httpProxy) {
   return {
     proxy: origin,
     usesProxy,
-    fetch: (url, options) => fetchWith(url, { ...options, dispatcher }),
+    fetch: withReason((url, options) => fetchWith(url, { ...options, dispatcher })),
     request: (url, options) => request(url, { ...options, dispatcher }),
   };
 }

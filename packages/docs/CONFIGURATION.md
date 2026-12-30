@@ -81,7 +81,7 @@ Only `url` is required. This machine, private addresses, names without a dot and
 
 | Key              | Type    | Default | Description                                  |
 |------------------|---------|---------|----------------------------------------------|
-| `relaxSslCerts`  | boolean | `true`  | Disable SSL certificate verification for CMS connections. Useful for self-signed certificates. Shell-only — does not reach the PWA. |
+| `relaxSslCerts`  | boolean | `false` | `true` skips the certificate check: of every server in the Chromium server, of media and streams (not the CMS) in Electron. Installing the certificate on the computer is the safer way. Shell-only — does not reach the PWA. |
 
 ### Logging
 
