@@ -2107,6 +2107,70 @@ describe('PlayerCore', () => {
       core.cleanup();
     });
 
+    describe('when the schedule changes', () => {
+      let screen;
+      let expired;
+
+      /** Layout 100 plays; then only 400 is scheduled, and its files are not here */
+      beforeEach(() => {
+        expired = createSpy();
+        core.on('layout-expire-current', expired);
+        screen = createScreen({ missing: [400] });
+        queueOf(100);
+        collect();
+        queueOf(400);
+      });
+
+      it('should switch at once if the new layout is ready', () => {
+        screen.missing.clear();
+        collect();
+        expect(screen.shown).toEqual([100, 400]);
+        expect(expired).not.toHaveBeenCalled(); // no moment without a layout
+      });
+
+      it('should keep the old layout until the new one is ready', () => {
+        collect();
+        collect(); // the default layout does not take its place either
+        expect(screen.shown).toEqual([100]);
+        expect(screen.running).toBe(100);
+        expect(core.getCurrentLayoutId()).toBe(100);
+        expect(expired).not.toHaveBeenCalled();
+
+        screen.arrive(400);
+        expect(screen.shown).toEqual([100, 400]);
+      });
+
+      it('should play the default layout when the old one ends first', () => {
+        collect();
+        screen.end();
+        expect(screen.shown).toEqual([100, 999]);
+        screen.arrive(400);
+        expect(screen.shown).toEqual([100, 999, 400]);
+      });
+
+      it('should repeat the old layout when there is no default', () => {
+        mockSchedule.schedule = {};
+        collect();
+        screen.end();
+        screen.end();
+        expect(screen.shown).toEqual([100, 100, 100]);
+        screen.arrive(400);
+        expect(screen.shown).toEqual([100, 100, 100, 400]);
+      });
+
+      it('should not ask for a second layout while the first is prepared', () => {
+        core._preparingLayoutId = 400;
+        collect();
+        expect(screen.requests).toEqual([100]);
+      });
+
+      it('should end the old layout at once in a sync group', () => {
+        core.syncManager = { stop: vi.fn() };
+        collect();
+        expect(expired).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('should let a sync group wait for its layout', () => {
       const screen = createScreen();
       core.syncManager = { requestLayoutChange: vi.fn(() => Promise.resolve()), stop: vi.fn() };

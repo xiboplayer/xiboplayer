@@ -86,8 +86,10 @@ core.on('download-request', ({ files, layoutOrder }) => {
   downloadQueue(files, layoutOrder);
 });
 
-core.on('layout-prepare-request', (layoutId) => {
-  renderer.renderLayout(layoutId);
+core.on('layout-prepare-request', async (layoutId) => {
+  const ready = await prepare(layoutId);
+  if (!ready) core.layoutNotReady(layoutId, { onScreen: playingLayoutId() });
+  else if (core.isLayoutRequested(layoutId)) renderer.showLayout(layoutId);
 });
 
 core.on('offline-mode', (isOffline) => {
@@ -177,7 +179,8 @@ The collection cycle runs every 300 seconds (configurable via CMS settings):
 5. LAYOUT QUEUE EVALUATION
    +- Calculates queue from schedule + durations + constraints
    +- If current layout still valid -> keep playing
-   +- If expired -> emit layout-expire-current
+   +- If no longer scheduled -> emit layout-prepare-request for the next one;
+   |  the old one plays until that is ready (sync group: layout-expire-current)
    +- If no current layout -> emit layout-prepare-request
 
 6. DOWNLOAD MANAGEMENT
@@ -211,10 +214,10 @@ OFFLINE FALLBACK:
 | `files-restored` | `(files)` | Cached RequiredFiles restored for offline playback |
 | `schedule-received` | `(schedule)` | Schedule call succeeded |
 | `download-request` | `(layoutOrder, files)` | Download needed files in layout priority order |
-| `layout-prepare-request` | `(layoutId)` | Next layout ready for rendering |
+| `layout-prepare-request` | `(layoutId)` | Prepare this layout and show it; if that is not possible, call `layoutNotReady()` |
 | `layout-current` | `(layoutId)` | Layout is now playing |
 | `layout-pending` | `(layoutId, requiredMediaIds)` | Layout waiting for media downloads |
-| `layout-expire-current` | -- | Current layout duration ended |
+| `layout-expire-current` | -- | Sync group: the current layout is no longer scheduled, end it now |
 | `layout-already-playing` | `(layoutId)` | Schedule changed but current layout still valid |
 | `no-layouts-scheduled` | -- | No layouts match current time |
 | `layout-blacklisted` | `({ layoutId, reason, failures })` | Layout failed 3+ times, skipped |
@@ -255,11 +258,15 @@ new PlayerCore({
 | `collect()` | `Promise<void>` | Start collection cycle |
 | `collectNow()` | `Promise<void>` | Force immediate collection (clears CRC32 cache) |
 | `collectOffline()` | `void` | Use cached schedule |
-| `getNextLayout()` | `object \| null` | Get next layout from queue, skip blacklisted |
+| `getNextLayout()` | `object \| null` | Get next layout from queue, skip those that cannot be played yet |
 | `advanceToNextLayout()` | `void` | Pop next layout, emit layout-prepare-request |
 | `advanceToPreviousLayout()` | `void` | Go back in schedule |
 | `setCurrentLayout(layoutId)` | `void` | Mark layout as currently playing |
 | `getCurrentLayoutId()` | `number \| null` | Get currently playing layout ID |
+| `setPendingLayout(layoutId, files)` | `void` | Layout waits for these files; `check-pending-layout` is emitted when one arrives |
+| `layoutNotReady(layoutId, { failed, onScreen })` | `void` | Requested layout cannot be shown: `onScreen` stays, or another one plays |
+| `layoutReady(layoutId)` | `void` | All files of a pending layout are here |
+| `isLayoutRequested(layoutId)` | `boolean` | Is it the last one asked for? Check it before showing a layout |
 | `changeLayout(layoutId, opts)` | `Promise<void>` | XMR: change layout with optional duration |
 | `overlayLayout(layoutId, opts)` | `Promise<void>` | XMR: push overlay layout |
 | `revertToSchedule()` | `Promise<void>` | Exit layout override |

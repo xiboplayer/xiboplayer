@@ -476,13 +476,14 @@ export class PlayerCore extends EventEmitter {
       if (this.currentLayoutId) {
         const stillInQueue = queue.some(e => parseLayoutFile(e.layoutId) === this.currentLayoutId);
 
-        if (!stillInQueue) {
-          // Schedule changed and current layout is no longer in the queue — expire immediately.
-          // Clear currentLayoutId and emit expire event so the renderer can teardown.
+        if (!stillInQueue && this.syncManager) {
+          // The displays of a sync group change together: end the layout now.
           // The renderer's layoutEnd → advanceToNextLayout flow handles the switch.
           log.info(`Layout ${this.currentLayoutId} no longer in queue — expiring`);
           this.currentLayoutId = null;
           this.emit(E.LAYOUT_EXPIRE_CURRENT);
+        } else if (!stillInQueue) {
+          this._replaceUnscheduledLayout();
         } else {
           // Layout is still in queue — don't interrupt, just rebuild queue in background.
           // The playing layout ends when its timer fires (layoutEnd event),
@@ -510,6 +511,26 @@ export class PlayerCore extends EventEmitter {
 
     this.checkOverlays();
     this.logUpcomingTimeline();
+  }
+
+  /**
+   * The schedule changed and the layout on screen is no longer in it. Ask for
+   * one that is. The old layout plays until the new one is ready to be shown
+   * (layoutReady), so that the screen is not black while files download. The
+   * default layout does not take its place: it is only used when a layout ends.
+   */
+  _replaceUnscheduledLayout() {
+    if (this._preparingLayoutId) {
+      log.info(`Layout ${this._preparingLayoutId} will replace ${this.currentLayoutId}, which is no longer scheduled`);
+      return;
+    }
+    const next = this.getNextLayout();
+    if (next && this._isPlayable(next.layoutId) && this._findInQueue(next.layoutId)) {
+      log.info(`Layout ${this.currentLayoutId} is no longer scheduled, switching to ${next.layoutId}`);
+      this._requestLayout(next.layoutId);
+    } else {
+      log.info(`Layout ${this.currentLayoutId} is no longer scheduled, it stays until another one is ready`);
+    }
   }
 
   /**
@@ -1076,10 +1097,13 @@ export class PlayerCore extends EventEmitter {
       if (this.currentLayoutId === override.layoutId) return;
     }
     if (this._preparingLayoutId) return;
-    if (this.currentLayoutId && this._findInQueue(this.currentLayoutId)) return;
+    if (this.currentLayoutId) {
+      if (!this._findInQueue(this.currentLayoutId)) this._replaceUnscheduledLayout();
+      return;
+    }
 
     const next = this.getNextLayout();
-    if (next && next.layoutId !== this.currentLayoutId && this._isPlayable(next.layoutId)) {
+    if (next && this._isPlayable(next.layoutId)) {
       log.info(`Layout ${layoutId} is ready, switching to ${next.layoutId}`);
       this._requestLayout(next.layoutId);
     }
