@@ -168,6 +168,9 @@ export class DownloadTask {
     if (this.fileInfo.cmsDownloadUrl) {
       headers['X-Cms-Download-Url'] = this.fileInfo.cmsDownloadUrl;
     }
+    if (this.fileInfo.cmsGetFile) {
+      headers['X-Cms-Get-File'] = this.fileInfo.cmsGetFile;
+    }
 
     // Inject auth headers from queue (direct CMS mode — no proxy to add them)
     const getAuthHeaders = this._parentFile?.options?.getAuthHeaders;

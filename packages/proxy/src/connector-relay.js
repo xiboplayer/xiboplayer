@@ -30,9 +30,10 @@ export function scriptOrigins(script) {
 /**
  * @param {import('express').Express} app
  * @param {(name: string) => string|null} readScript - Content of a script that came from the CMS
+ * @param {typeof fetch} fetch
  * @param {{ info: Function, warn: Function }} log
  */
-export function registerConnectorRelay(app, readScript, log) {
+export function registerConnectorRelay(app, readScript, fetch, log) {
   app.post('/data-connector/request', async (req, res) => {
     const { script, url, method = 'GET', headers = {}, body } = req.body || {};
     const origin = URL.canParse(url) ? new URL(url).origin : null;
@@ -42,23 +43,21 @@ export function registerConnectorRelay(app, readScript, log) {
       return res.status(403).json({ error: 'The script does not name this server' });
     }
 
-    let request;
+    const options = { method, headers: { ...headers, [FORWARDED_HEADER]: '1' }, body };
     try {
-      request = new Request(url, {
-        method, headers: { ...headers, [FORWARDED_HEADER]: '1' }, body, signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      new Request(url, options); // throws if something is not valid
     } catch (_) {
       return res.status(400).json({ error: 'The request cannot be made' });
     }
 
     try {
-      const response = await fetch(request);
+      const response = await fetch(url, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) });
       const answer = await readStart(response, ANSWER_LIMIT);
       if (answer.truncated) throw new Error('The answer is too large');
       res.json({ status: response.status, body: answer.body });
     } catch (err) {
       const reason = err.name === 'TimeoutError' ? 'timeout' : err.cause?.code || err.message;
-      log.warn(`Data connector request: ${request.method} ${origin} → ${reason}`); // the rest can hold keys
+      log.warn(`Data connector request: ${method} ${origin} → ${reason}`); // the rest can hold keys
       res.status(502).json({ error: `The server did not answer (${reason})` });
     }
   });

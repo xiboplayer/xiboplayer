@@ -49,6 +49,23 @@ See [PER_CMS_CACHE.md](PER_CMS_CACHE.md) for the full design rationale and cache
 | `serverPort`     | number | `8765` (Electron) / `8766` (Chromium) | Local proxy server port |
 | `listenAddress`  | string | `"localhost"`    | Network interface to bind the proxy server. Set to `"0.0.0.0"` to allow LAN connections (required for cross-device video wall sync). |
 
+### Upstream HTTP proxy
+
+For networks that reach the CMS only through an HTTP proxy. Read by the local server at start; it is not passed to the PWA.
+
+```json
+{
+  "httpProxy": {
+    "url": "http://proxy.example.com:3128",
+    "username": "player",
+    "password": "secret",
+    "bypass": ["intranet.example.com", "*.lan.example.com"]
+  }
+}
+```
+
+Only `url` is required. This machine, private addresses, names without a dot and names ending in `.local` are always reached directly.
+
 ### Window & Display
 
 | Key               | Type    | Default | Description                                  |

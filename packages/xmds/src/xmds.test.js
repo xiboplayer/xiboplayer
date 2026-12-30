@@ -1227,3 +1227,26 @@ describe('XmdsClient - MediaInventory', () => {
     expect(body).toContain('&lt;files&gt;&lt;/files&gt;');
   });
 });
+
+describe('RequiredFiles of a CMS that sends files over SOAP only', () => {
+  it('names the local address and what to ask GetFile for', () => {
+    const client = new XmdsClient({ cmsUrl: 'https://cms.example.com', cmsKey: 'k', hardwareKey: 'hw' });
+    const { files } = client.parseRequiredFilesResponse(`<files>
+      <file type="media" id="42" size="10" md5="a" download="xmds" path="42.mp4"/>
+      <file type="layout" id="7" size="20" md5="b" download="xmds" path="7"/>
+      <file type="media" id="-3" size="30" md5="c" download="xmds" path="fonts.css" saveAs="fonts.css" fileType="media"/>
+      <file type="dependency" id="f1" size="40" md5="d" download="xmds" path="a.otf" saveAs="a.otf" fileType="font"/>
+      <file type="media" id="43" size="50" md5="e" download="http" path="https://cms.example.com/xmds.php?file=43.png&amp;type=M" saveAs="43.png"/>
+      <file type="resource" id="9" layoutid="7" regionid="1" mediaid="9"/>
+    </files>`);
+    const api = '/player/api/v2';
+    expect(files.map((f) => [f.path, f.saveAs, f.cmsGetFile && JSON.parse(decodeURIComponent(f.cmsGetFile))])).toEqual([
+      [`${api}/media/file/42.mp4`, '42.mp4', { type: 'media', id: '42', size: 10, hardwareKey: 'hw' }],
+      [`${api}/layouts/7`, null, { type: 'layout', id: '7', size: 20, hardwareKey: 'hw' }],
+      [`${api}/media/file/fonts.css`, 'fonts.css', { type: 'media', id: '-3', size: 30, hardwareKey: 'hw', fileType: 'media' }],
+      [`${api}/dependencies/a.otf`, 'a.otf', { type: 'dependency', id: 'f1', size: 40, hardwareKey: 'hw', fileType: 'font' }],
+      [`${api}/media/file/43.png`, '43.png', undefined],
+      [null, null, undefined],
+    ]);
+  });
+});

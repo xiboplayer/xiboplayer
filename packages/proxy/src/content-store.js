@@ -30,6 +30,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { createLogger } from '@xiboplayer/utils';
 
 const log = createLogger('ContentStore');
@@ -208,6 +209,20 @@ export class ContentStore {
       if (range.end != null) opts.end = range.end;
     }
     return fs.createReadStream(cp, opts);
+  }
+
+  /**
+   * MD5 of all chunks of a file together
+   * @param {string} key
+   * @returns {Promise<string>}
+   */
+  async hashChunks(key) {
+    const { numChunks } = this._readMeta(this._chunkMetaPath(key)) || {};
+    const hash = createHash('md5');
+    for (let i = 0; i < numChunks; i++) {
+      for await (const piece of fs.createReadStream(this._chunkPath(key, i))) hash.update(piece);
+    }
+    return hash.digest('hex');
   }
 
   /**

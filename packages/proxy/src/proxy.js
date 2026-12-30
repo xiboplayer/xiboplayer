@@ -21,7 +21,7 @@ import cors from 'cors';
 const execPromise = promisify(exec);
 import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
 import { ContentStore } from './content-store.js';
-import { openStream, readText, streamType } from './stream-fetch.js';
+import { openStream, readText, rewritePlaylist, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
@@ -30,6 +30,8 @@ import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { registerConnectorRelay } from './connector-relay.js';
 import { registerHtmlPackages } from './html-package.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
+import { createOutgoing } from './upstream-proxy.js';
+import { fetchXmdsFile, parseGetFileHeader } from './xmds-file.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
 // the launcher and is changed by editing the file.
@@ -269,6 +271,16 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // Register cross-process log sink (e.g. Electron main → renderer DevTools)
   if (onLog) registerLogSink(onLog);
 
+  // Every request to the CMS, to devices and for streams goes out through this
+  let outgoing;
+  try {
+    outgoing = createOutgoing(stored?.config?.httpProxy);
+    if (outgoing.proxy) logProxy.info(`Using the HTTP proxy ${outgoing.proxy}`);
+  } catch (err) {
+    logProxy.error(`httpProxy in config.json is ignored: ${err.message}`);
+    outgoing = createOutgoing();
+  }
+
   // Before CORS, so that a refused caller gets no cross-origin permission either
   app.use(requireLocalPlayer);
 
@@ -412,7 +424,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       headers[FORWARDED_HEADER] = '1';
       if (req.headers['soapaction']) headers['SOAPAction'] = req.headers['soapaction'];
 
-      const response = await fetch(xmdsUrl, {
+      const response = await outgoing.fetch(xmdsUrl, {
         method: req.method,
         headers,
         body: req.method !== 'GET' && req.body ? req.body : undefined,
@@ -522,7 +534,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     headers.set(FORWARDED_HEADER, '1');
     const label = `${method} ${url.origin}`; // the rest can hold keys
     try {
-      const response = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(HTTP_COMMAND_TIMEOUT_MS) });
+      const response = await outgoing.fetch(url, { method, headers, body, signal: AbortSignal.timeout(HTTP_COMMAND_TIMEOUT_MS) });
       const start = await readStart(response, HTTP_COMMAND_ANSWER_LIMIT);
       logServer.info(`HTTP command: ${label} → ${response.status}`);
       res.json({ status: response.status, ...start });
@@ -540,7 +552,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const file = store?.getMetadata(storeKey)?.fromCms ? store.getPath(storeKey) : null;
     return file ? fs.readFileSync(file, 'utf8') : null;
   }
-  registerConnectorRelay(app, (name) => readCmsFile(`${STORE_PREFIX}/dependencies/${name}`), logServer);
+  registerConnectorRelay(app, (name) => readCmsFile(`${STORE_PREFIX}/dependencies/${name}`), outgoing.fetch, logServer);
 
   // ─── Auth Token ──────────────────────────────────────────────────
   // Store JWT token server-side so cache-through can inject it into CMS
@@ -658,6 +670,39 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       && store.missingChunks(storeKey).length > 0);
   }
 
+  // Files that did not match the MD5 of the CMS: when to ask for them again.
+  // One immediate retry, then 10 minutes, doubled every time up to 6 hours.
+  const damaged = new Map(); // storeKey → { md5, count, retryAt }
+  function noteDamaged(storeKey, md5) {
+    const before = damaged.get(storeKey);
+    const count = before?.md5 === md5 ? before.count + 1 : 1;
+    const minutes = count === 1 ? 0 : Math.min(10 * 2 ** (count - 2), 360);
+    damaged.set(storeKey, { md5, count, retryAt: Date.now() + minutes * 60000 });
+    logFile.error(`Damaged: ${storeKey} does not match the MD5 of the CMS${minutes ? `, next try in ${minutes} min` : ''}`);
+  }
+
+  /**
+   * The CMS cannot deliver a file now: answer with the stored copy, whatever
+   * its version. Returns false if there is none.
+   */
+  function serveStale(req, res, storeKey, reason) {
+    const stale = !res.headersSent && store?.getMetadata(storeKey);
+    if (!stale) return false;
+    const ageMin = Math.round((Date.now() - (stale.createdAt || 0)) / 60000);
+    logFile.warn(`Serving stale cache for ${storeKey} (${ageMin}min old, ${reason})`);
+    res.setHeader('X-Stale-Cache', `${ageMin}min`);
+    serveFromStore(req, res, storeKey);
+    return true;
+  }
+
+  /** Content type by file name, for files that come without one. Express knows the names. */
+  function typeByName(res, storeKey) {
+    if (storeKey.startsWith(`${STORE_PREFIX}/layouts/`)) return 'application/xml';
+    const type = res.type(path.extname(storeKey)).get('Content-Type');
+    res.removeHeader('Content-Type');
+    return type;
+  }
+
   // ─── Cache-through helper ─────────────────────────────────────────
   // Serve from store on hit. On miss, fetch from CMS and tee-stream to
   // disk + client simultaneously — zero buffering.
@@ -715,10 +760,27 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const cmsUrl = currentPwaConfig?.cmsUrl;
     if (!cmsUrl) return res.status(502).json({ error: 'CMS URL not configured' });
 
+    const wantedMd5 = req.headers['x-store-md5']?.trim().toLowerCase();
+    const failed = damaged.get(storeKey);
+    if (wantedMd5 && failed?.md5 === wantedMd5 && Date.now() < failed.retryAt) {
+      if (serveStale(req, res, storeKey, 'the new version arrived damaged')) return;
+      return res.status(503).json({ error: 'The file arrived damaged, waiting before the next try' });
+    }
+
+    // Without HTTP downloads on the CMS, the page says what to ask GetFile for
+    let soapFile = null;
+    if (req.headers['x-cms-get-file']) {
+      try {
+        soapFile = parseGetFileHeader(req.headers['x-cms-get-file']);
+      } catch (_) {
+        return res.status(400).json({ error: 'Invalid X-Cms-Get-File header' });
+      }
+    }
+
     // Use direct CMS download URL if provided (XMDS signed URLs)
     const directUrl = req.headers['x-cms-download-url'];
     const fullUrl = directUrl || `${cmsUrl}${cmsPath}`;
-    logFile.info(`Cache miss: ${storeKey} → GET ${redactUrl(fullUrl)}`);
+    logFile.info(`Cache miss: ${storeKey} → ${soapFile ? `GetFile ${soapFile.type}/${soapFile.id}` : `GET ${redactUrl(fullUrl)}`}`);
 
     const headers = { 'User-Agent': `XiboPlayer/${appVersion}` };
     headers[FORWARDED_HEADER] = '1';
@@ -736,21 +798,20 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
     const idle = createIdleAbort(timeoutMs, downloadIdleMs, () => res.writableNeedDrain);
     try {
-      const response = await fetch(fullUrl, { headers, signal: idle.signal });
+      const response = soapFile
+        ? await fetchXmdsFile(currentPwaConfig, soapFile, parseRange(req.headers.range, soapFile.size) || null, {
+          headers: { 'User-Agent': headers['User-Agent'], [FORWARDED_HEADER]: '1' },
+          signal: idle.signal,
+          onData: idle.touch,
+          contentType: typeByName(res, storeKey),
+          fetch: outgoing.fetch,
+        })
+        : await outgoing.fetch(fullUrl, { headers, signal: idle.signal });
       idle.stop();
 
       if (!response.ok && response.status !== 206) {
         logFile.warn(`CMS ${response.status} for ${storeKey}`);
-        // Serve stale cached data if CMS is unavailable
-        if (store) {
-          const staleInfo = store.getMetadata(storeKey);
-          if (staleInfo) {
-            const ageMin = Math.round((Date.now() - (staleInfo?.createdAt || 0)) / 60000);
-            logFile.warn(`Serving stale cache for ${storeKey} (${ageMin}min old, CMS returned ${response.status})`);
-            res.setHeader('X-Stale-Cache', `${ageMin}min`);
-            return serveFromStore(req, res, storeKey);
-          }
-        }
+        if (serveStale(req, res, storeKey, `CMS returned ${response.status}`)) return;
         return res.status(response.status).end();
       }
 
@@ -799,7 +860,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         // Read chunk metadata from custom headers (set by DownloadTask)
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
         const meta = {
-          contentType, md5: req.headers['x-store-md5'] || null, fromCms: httpOrigin(fullUrl) === httpOrigin(cmsUrl),
+          contentType, md5: wantedMd5 || null, fromCms: httpOrigin(fullUrl) === httpOrigin(cmsUrl),
         };
 
         if (chunkIndex !== undefined) {
@@ -830,8 +891,18 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
           // The last piece is sent after the commit, so that a client which has
           // the whole file also finds it in the store.
           let lastPiece = null;
-          // A widget asks for its media without naming the MD5: work it out
-          const hash = chunkIndex === undefined && !meta.md5 ? createHash('md5') : null;
+          // Chunks are checked together, after the last one
+          const hash = chunkIndex === undefined ? createHash('md5') : null;
+          const refuseDamaged = () => {
+            noteDamaged(storeKey, wantedMd5);
+            abort();
+            failTransfer(res, 'The file arrived damaged');
+          };
+          const finish = () => {
+            if (wantedMd5 && !store.missingChunks(storeKey).length) damaged.delete(storeKey);
+            res.end(lastPiece ?? undefined);
+            logFile.info(`${response.status} (${bytesWritten} bytes)`);
+          };
 
           writeStream.on('error', (err) => {
             if (aborted) return;
@@ -866,15 +937,26 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
               if (aborted || writeError) return; // handled in 'error' above
               try {
                 if (chunkIndex === undefined) meta.size = bytesWritten;
-                if (hash) meta.md5 = hash.digest('hex');
+                if (hash) {
+                  const md5 = hash.digest('hex');
+                  if (wantedMd5 && md5 !== wantedMd5) return refuseDamaged();
+                  meta.md5 = md5;
+                }
                 commit(meta);
                 logStore.info(`Stored${chunkIndex !== undefined ? ` chunk ${chunkIndex}` : ''}: ${storeKey} (${bytesWritten} bytes)`);
               } catch (err) {
                 logStore.error('Commit error:', err.message);
                 return failTransfer(res, 'Cannot store the file');
               }
-              res.end(lastPiece ?? undefined);
-              logFile.info(`${response.status} (${bytesWritten} bytes)`);
+              if (hash || !wantedMd5 || store.missingChunks(storeKey).length > 0) return finish();
+              store.hashChunks(storeKey).then((md5) => {
+                if (md5 === wantedMd5) return finish();
+                store.delete(storeKey);
+                refuseDamaged();
+              }).catch((err) => {
+                logStore.error(`Cannot check ${storeKey}: ${err.message}`);
+                failTransfer(res, 'Cannot check the file');
+              });
             });
           });
 
@@ -902,16 +984,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       } else {
         logFile.warn(`CMS fetch failed: ${storeKey} — ${error.message}`);
       }
-      // Serve stale cached data if CMS is unreachable
-      if (store && !res.headersSent) {
-        const staleInfo = store.getMetadata(storeKey);
-        if (staleInfo) {
-          const ageMin = Math.round((Date.now() - (staleInfo?.createdAt || 0)) / 60000);
-          logFile.warn(`Serving stale cache for ${storeKey} (${ageMin}min old, CMS unreachable)`);
-          res.setHeader('X-Stale-Cache', `${ageMin}min`);
-          return serveFromStore(req, res, storeKey);
-        }
-      }
+      if (serveStale(req, res, storeKey, 'CMS unreachable')) return;
       if (!res.headersSent) {
         const status = isTimeout ? 504 : 502;
         const msg = isTimeout ? 'CMS did not respond within 30s' : error.message;
@@ -1096,8 +1169,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     }
     try {
       const headers = { 'User-Agent': req.headers['user-agent'] || 'XiboPlayer/1.0', [FORWARDED_HEADER]: '1' };
-      const { response, url: finalUrl } = await openStream(url, headers);
-      if (response.statusCode !== 200) {
+      if (req.headers.range) headers.Range = req.headers.range;
+      const { response, url: finalUrl } = await openStream(url, headers, outgoing);
+      if (response.statusCode !== 200 && response.statusCode !== 206) {
         response.destroy();
         logStream.warn(`${response.statusCode} ${url}`);
         return res.status(response.statusCode).end();
@@ -1115,14 +1189,15 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       // For m3u8 manifests, rewrite segment URLs to also go through the proxy
       if (/mpegurl/i.test(contentType) || finalUrl.pathname.endsWith('.m3u8')) {
         const text = await readText(response);
-        const rewritten = text.replace(/^(?!#)(\S+)/gm,
-          (line) => `/stream-proxy?url=${encodeURIComponent(new URL(line, finalUrl).href)}`);
+        const rewritten = rewritePlaylist(text, finalUrl, (address) => `/stream-proxy?url=${encodeURIComponent(address)}`);
         return res.send(rewritten);
       }
 
       // Binary segments — pipe directly
       const encoding = response.headers['content-encoding'];
       if (encoding) res.setHeader('Content-Encoding', encoding);
+      res.status(response.statusCode);
+      if (response.headers['content-range']) res.setHeader('Content-Range', response.headers['content-range']);
       pipeline(response, res, (err) => {
         if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
           logStream.error(`Stream error: ${err.message}`);
@@ -1166,7 +1241,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       delete fetchOptions.headers['content-length'];
 
       fetchOptions.signal = AbortSignal.timeout(30000);
-      const response = await fetch(targetUrl, fetchOptions);
+      const response = await outgoing.fetch(targetUrl, fetchOptions);
       logApi.info(`${req.method} ${logPath} ← ${response.status} (${Date.now() - t0}ms)`);
 
       // Forward response headers. fetch() has already unpacked the body, so the
