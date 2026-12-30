@@ -60,6 +60,19 @@ export class ContentStore {
     this._writeLocks = new Set();
   }
 
+  /**
+   * Path of something in the store.
+   * Invariant: no path this class reads, writes or deletes is outside storeDir.
+   */
+  _inStore(...parts) {
+    const root = path.resolve(this.storeDir);
+    const full = path.resolve(root, ...parts);
+    if (!full.startsWith(root + path.sep)) {
+      throw Object.assign(new Error('Path outside the store'), { status: 400 });
+    }
+    return full;
+  }
+
   /** Check if a chunk write is currently in progress */
   isWriteLocked(key, chunkIndex) {
     const lockKey = chunkIndex != null ? this._chunkPath(key, chunkIndex) : this._filePath(key);
@@ -76,28 +89,28 @@ export class ContentStore {
 
   /** Absolute path for a whole file */
   _filePath(key) {
-    return path.join(this.storeDir, keyToRelative(key) + '.bin');
+    return this._inStore(keyToRelative(key) + '.bin');
   }
 
   /** Absolute path for metadata sidecar */
   _metaPath(key) {
     const rel = keyToRelative(key);
     // Chunked files store meta inside the directory
-    const chunkDir = path.join(this.storeDir, rel);
+    const chunkDir = this._inStore(rel);
     if (fs.existsSync(chunkDir) && fs.statSync(chunkDir).isDirectory()) {
       return path.join(chunkDir, 'meta.json');
     }
-    return path.join(this.storeDir, rel + '.meta.json');
+    return this._inStore(rel + '.meta.json');
   }
 
   /** Absolute path for a chunk */
   _chunkPath(key, chunkIndex) {
-    return path.join(this.storeDir, keyToRelative(key), `chunk-${chunkIndex}.bin`);
+    return this._inStore(keyToRelative(key), `chunk-${chunkIndex}.bin`);
   }
 
   /** Absolute path for chunk metadata */
   _chunkMetaPath(key) {
-    return path.join(this.storeDir, keyToRelative(key), 'meta.json');
+    return this._inStore(keyToRelative(key), 'meta.json');
   }
 
   // ── Metadata files ────────────────────────────────────────────────
@@ -239,7 +252,7 @@ export class ContentStore {
    */
   getMetadata(key) {
     // Whole-file metadata first, then chunked
-    return this._readMeta(path.join(this.storeDir, keyToRelative(key) + '.meta.json'))
+    return this._readMeta(this._inStore(keyToRelative(key) + '.meta.json'))
       || this._readMeta(this._chunkMetaPath(key));
   }
 
@@ -253,7 +266,7 @@ export class ContentStore {
    */
   put(key, buffer, metadata) {
     const fp = this._filePath(key);
-    const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
+    const metaPath = this._inStore(keyToRelative(key) + '.meta.json');
     const tmpPath = fp + '.tmp';
 
     fs.mkdirSync(path.dirname(fp), { recursive: true });
@@ -381,7 +394,7 @@ export class ContentStore {
           if (!existing) this._deleteChunks(key);
           replaceMeta = this._prepareMeta(metaPath, this._mergeChunkMeta(existing, metadata));
         } else {
-          const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
+          const metaPath = this._inStore(keyToRelative(key) + '.meta.json');
           replaceMeta = this._prepareMeta(metaPath, {
             size: metadata.size || 0,
             contentType: metadata.contentType || 'application/octet-stream',
@@ -401,7 +414,7 @@ export class ContentStore {
 
   /** Delete the finished chunks of a file, not those being written */
   _deleteChunks(key) {
-    const dir = path.join(this.storeDir, keyToRelative(key));
+    const dir = this._inStore(keyToRelative(key));
     for (const name of fs.readdirSync(dir)) {
       if (/^chunk-\d+\.bin$/.test(name)) fs.unlinkSync(path.join(dir, name));
     }
@@ -423,14 +436,14 @@ export class ContentStore {
       fs.unlinkSync(fp);
       deleted = true;
     }
-    const metaPath = path.join(this.storeDir, keyToRelative(key) + '.meta.json');
+    const metaPath = this._inStore(keyToRelative(key) + '.meta.json');
     if (fs.existsSync(metaPath)) {
       fs.unlinkSync(metaPath);
       deleted = true;
     }
 
     // Chunk directory
-    const chunkDir = path.join(this.storeDir, keyToRelative(key));
+    const chunkDir = this._inStore(keyToRelative(key));
     if (fs.existsSync(chunkDir) && fs.statSync(chunkDir).isDirectory()) {
       fs.rmSync(chunkDir, { recursive: true, force: true });
       deleted = true;

@@ -29,6 +29,13 @@ describe('ContentStore', () => {
       expect(fs.readdirSync(tmpDir)).toEqual([]);
     });
 
+    it('never gives a path outside its folder', () => {
+      expect(store._inStore('media/file/1.bin')).toBe(path.join(tmpDir, 'media/file/1.bin'));
+      for (const parts of [['..'], ['../other.bin'], ['media', '../../other.bin'], ['/etc/passwd'], ['']]) {
+        expect(() => store._inStore(...parts)).toThrow('Path outside the store');
+      }
+    });
+
     it('accepts names that only contain dots', () => {
       store.put('media/file/a..b.png', Buffer.from('x'), { contentType: 'image/png', size: 1 });
       expect(store.has('media/file/a..b.png').exists).toBe(true);

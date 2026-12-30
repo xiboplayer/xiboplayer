@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock @xiboplayer/utils before importing RestClient
-vi.mock('@xiboplayer/utils', () => ({
+vi.mock('@xiboplayer/utils', async (importOriginal) => ({
   createLogger: () => ({
     info: vi.fn(),
     debug: vi.fn(),
@@ -13,6 +13,7 @@ vi.mock('@xiboplayer/utils', () => ({
   }),
   fetchWithRetry: vi.fn(),
   PLAYER_API: '/player/api/v2',
+  withoutTrailingSlashes: (await importOriginal()).withoutTrailingSlashes,
 }));
 
 import { RestClient } from './rest-client.js';
