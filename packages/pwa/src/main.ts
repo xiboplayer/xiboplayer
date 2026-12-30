@@ -14,7 +14,7 @@ import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { FaultList } from '@xiboplayer/stats';
-import { CmsTransfer, restartWithoutCaches } from './cms-transfer.js';
+import { CmsTransfer } from './cms-transfer.js';
 import { DataConnectorScripts } from './data-connectors.js';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { isLocalServer, startHeartbeat } from './heartbeat.js';
@@ -601,13 +601,18 @@ class PwaPlayer {
       this.updateStatus('Collecting data from CMS...');
     });
 
+    const localServer = isLocalServer(window.location.href);
     const cmsTransfer = new CmsTransfer({
       config,
       register: (connection) => new XmdsClient(connection).registerDisplay(),
       flush: () => Promise.all([this.submitStats(), this.submitLogs()]),
-      localServer: isLocalServer(window.location.href),
+      localServer,
       saveShellConfig: (window as any).electronAPI?.setConfig,
-      restart: restartWithoutCaches,
+      restart: async () => {
+        // The browser keeps the files of all CMSs under the same names, the local server apart
+        if (!localServer) await this.purgeStoredFiles();
+        window.location.reload();
+      },
     });
 
     this.core.on(E.REGISTER_COMPLETE, (regResult: any) => {
@@ -1180,26 +1185,28 @@ class PwaPlayer {
       }
     });
 
-    this.core.on(E.PURGE_ALL_REQUEST, async () => {
-      log.info('Purging all cached content...');
-      this.updateStatus('Purging cache...');
-      try {
-        // Delete all files from ContentStore
-        const allFiles = await store.list();
-        if (allFiles.length > 0) {
-          const result = await store.remove(allFiles);
-          log.info(`Purged ${result.deleted} files from ContentStore`);
-        }
-        // Clean up any legacy Cache API caches (pre-ContentStore migration)
-        const cacheNames = await caches.keys();
-        if (cacheNames.length > 0) {
-          await Promise.all(cacheNames.map(name => caches.delete(name)));
-          log.info(`Purged ${cacheNames.length} legacy caches`);
-        }
-      } catch (error) {
-        log.error('Cache purge failed:', error);
+    this.core.on(E.PURGE_ALL_REQUEST, () => this.purgeStoredFiles());
+  }
+
+  private async purgeStoredFiles(): Promise<void> {
+    log.info('Purging all cached content...');
+    this.updateStatus('Purging cache...');
+    try {
+      // Delete all files from ContentStore
+      const allFiles = await store.list();
+      if (allFiles.length > 0) {
+        const result = await store.remove(allFiles);
+        log.info(`Purged ${result.deleted} files from ContentStore`);
       }
-    });
+      // Clean up any legacy Cache API caches (pre-ContentStore migration)
+      const cacheNames = await caches.keys();
+      if (cacheNames.length > 0) {
+        await Promise.all(cacheNames.map(name => caches.delete(name)));
+        log.info(`Purged ${cacheNames.length} legacy caches`);
+      }
+    } catch (error) {
+      log.error('Cache purge failed:', error);
+    }
   }
 
   /**

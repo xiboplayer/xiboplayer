@@ -38,16 +38,6 @@ function isWebAddress(text: string): boolean {
   try { return /^https?:$/.test(new URL(text).protocol); } catch { return false; }
 }
 
-/** Start the player again without the files the browser stored: their names repeat in every CMS. */
-export async function restartWithoutCaches(): Promise<void> {
-  try {
-    for (const name of await caches.keys()) await caches.delete(name);
-  } catch (error) {
-    log.warn('Stored files not deleted:', error);
-  }
-  window.location.reload();
-}
-
 /** The CMS to move to, or null if the settings name none. */
 function readNewCms(settings: Settings): Address | null {
   const cmsUrl = (settings?.newCmsAddress ?? settings?.NewCmsAddress ?? '').trim()
