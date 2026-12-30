@@ -14,6 +14,7 @@ import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
+import { startHeartbeat } from './heartbeat.js';
 import { applyPlayerArea } from './player-area.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { SetupOverlay } from './setup-overlay.js';
@@ -1100,6 +1101,7 @@ class PwaPlayer {
         log.info('Download enqueue complete');
       } catch (error) {
         log.error('Download request failed:', error);
+        this.core.retryDownloads();
         this.updateStatus('Download failed: ' + error, 'error');
       }
     });
@@ -1655,6 +1657,8 @@ class PwaPlayer {
       try {
         const headers: Record<string, string> = {};
         if (xlfFile.cmsDownloadUrl) headers['X-Cms-Download-Url'] = xlfFile.cmsDownloadUrl;
+        if (xlfFile.cmsGetFile) headers['X-Cms-Get-File'] = xlfFile.cmsGetFile;
+        if (xlfFile.md5) headers['X-Store-MD5'] = xlfFile.md5;
         const resp = await fetch(xlfFile.path, Object.keys(headers).length ? { headers } : undefined);
         if (resp.ok) {
           xlfText = await resp.text();
@@ -1663,7 +1667,10 @@ class PwaPlayer {
           await store.put(`${STORE_PREFIX}/layouts`, String(layoutId), new Blob([xlfText], { type: 'text/xml' }));
           this.notifyFileCached(String(layoutId), 'layout');
         }
-      } catch (_) {}
+        if (!resp.ok || resp.headers.get('X-Stale-Cache')) this.core.retryDownloads();
+      } catch (_) {
+        this.core.retryDownloads();
+      }
 
       if (xlfText) {
         layoutMediaMap.set(layoutId, extractMediaIdsFromXlf(xlfText, log));
@@ -1678,31 +1685,19 @@ class PwaPlayer {
 
       const storeKey = storeKeyFrom(file);
 
-      // Check if already stored on disk (200 = cached, 204 = not in store)
-      try {
-        const headResp = await fetch(`/store/${storeKey}`, { method: 'HEAD' });
-        if (headResp.status === 200) return false;
-      } catch (_) {}
+      // Check if already stored on disk
+      const stored = await store.downloadState(storeKey, { md5: file.md5, chunkSize: this._chunkConfig.chunkSize });
+      if (stored.complete) return false;
 
       // Check if already downloading (download manager keys are type/id, not URL paths)
       const dmKey = `${file.type}/${file.id}`;
       if (downloadManager.getTask(dmKey)) return false;
 
-      // Check for existing chunks — skip already-downloaded ones
-      try {
-        const mcResp = await fetch(`/store/missing-chunks/${storeKey}`);
-        if (mcResp.ok) {
-          const { missing, numChunks } = await mcResp.json();
-          if (numChunks > 0 && missing.length < numChunks) {
-            const existing = new Set<number>();
-            for (let i = 0; i < numChunks; i++) {
-              if (!missing.includes(i)) existing.add(i);
-            }
-            file.skipChunks = existing;
-            log.info(`Resuming ${storeKey}: ${existing.size}/${numChunks} chunks cached, ${missing.length} to download`);
-          }
-        }
-      } catch (_) {}
+      // Skip already-downloaded chunks
+      if (stored.chunks.size > 0) {
+        file.skipChunks = stored.chunks;
+        log.info(`Resuming ${storeKey}: ${stored.chunks.size} chunks cached`);
+      }
 
       const fileDownload = builder.addFile(file);
       if (fileDownload.state !== 'pending') return false;
@@ -1725,6 +1720,7 @@ class PwaPlayer {
         downloadManager.removeCompleted(dmKey);
       }).catch((err: any) => {
         log.error('Download failed:', file.id, err);
+        this.core.retryDownloads();
         downloadManager.removeCompleted(dmKey);
       });
       return true;
@@ -3151,6 +3147,7 @@ class PwaPlayer {
 }
 
 function startPlayer() {
+  startHeartbeat();
   const player = new PwaPlayer();
   player.init().catch(error => {
     log.error('Failed to initialize:', error);

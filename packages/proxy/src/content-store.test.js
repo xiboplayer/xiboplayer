@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ContentStore } from './content-store.js';
 import fs from 'fs';
 import os from 'os';
@@ -17,7 +17,29 @@ describe('ContentStore', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('keys', () => {
+    it.each(['../out', 'media/../../out', '/media/..', 'media\\..\\..\\out', 'media/a\0b'])('refuses %j', (key) => {
+      expect(() => store.put(key, Buffer.from('x'), { contentType: 'text/plain', size: 1 })).toThrow('Invalid store key');
+      expect(() => store.has(key)).toThrow('Invalid store key');
+      expect(() => store.delete(key)).toThrow('Invalid store key');
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+    });
+
+    it('never gives a path outside its folder', () => {
+      expect(store._inStore('media/file/1.bin')).toBe(path.join(tmpDir, 'media/file/1.bin'));
+      for (const parts of [['..'], ['../other.bin'], ['media', '../../other.bin'], ['/etc/passwd'], ['']]) {
+        expect(() => store._inStore(...parts)).toThrow('Path outside the store');
+      }
+    });
+
+    it('accepts names that only contain dots', () => {
+      store.put('media/file/a..b.png', Buffer.from('x'), { contentType: 'image/png', size: 1 });
+      expect(store.has('media/file/a..b.png').exists).toBe(true);
+    });
   });
 
   describe('put/has/get', () => {
@@ -183,6 +205,103 @@ describe('ContentStore', () => {
       await new Promise(r => handle.writeStream.end(r));
       handle.commit({ contentType: 'image/png', size: 10 });
       expect(store.isWriteLocked(key, null)).toBe(false);
+    });
+  });
+
+  describe('write lock', () => {
+    const key = 'player/api/v2/media/file/1.png';
+    const write = (handle, text) => new Promise((resolve) => { handle.writeStream.end(text, resolve); });
+
+    it('is released when the file cannot be put in place', async () => {
+      const handle = store.createTempWrite(key, null);
+      await write(handle, 'x');
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('I/O error'); });
+      expect(() => handle.commit({})).toThrow('I/O error');
+      rename.mockRestore();
+      expect(store.isWriteLocked(key)).toBe(false);
+
+      const next = store.createTempWrite(key, null);
+      await write(next, 'y');
+      next.commit({});
+      expect(fs.readFileSync(store.getPath(key), 'utf8')).toBe('y');
+    });
+
+    it('is not taken when the directory cannot be created', async () => {
+      const mkdir = vi.spyOn(fs, 'mkdirSync').mockImplementation(() => { throw new Error('no space left on device'); });
+      expect(() => store.createTempWrite(key, null)).toThrow('no space');
+      mkdir.mockRestore();
+      expect(store.isWriteLocked(key)).toBe(false);
+      store.createTempWrite(key, null).abort();
+    });
+
+    it('belongs to one writer: a late abort does not disturb the next one', async () => {
+      const first = store.createTempWrite(key, null);
+      await write(first, 'x');
+      first.abort();
+      const next = store.createTempWrite(key, null);
+      await write(next, 'y');
+      first.abort();
+      expect(store.isWriteLocked(key)).toBe(true);
+      next.commit({});
+      next.abort();
+      expect(fs.readFileSync(store.getPath(key), 'utf8')).toBe('y');
+    });
+  });
+
+  describe('damaged metadata', () => {
+    const key = 'player/api/v2/media/file/9.mp4';
+    const metaFile = () => path.join(tmpDir, key, 'meta.json');
+    const chunk = async (index, text, meta) => {
+      const handle = store.createTempWrite(key, index);
+      await new Promise((resolve) => { handle.writeStream.end(text, resolve); });
+      handle.commit({ numChunks: 3, md5: 'new', ...meta });
+    };
+
+    it.each(['', '{"numChunks":3,"si', '\0\0\0', 'null'])('%j counts as a missing file and can be replaced', async (content) => {
+      for (const i of [0, 1, 2]) await chunk(i, 'old', { md5: 'old' });
+      fs.writeFileSync(metaFile(), content);
+
+      expect(store.has(key)).toEqual({ exists: false, chunked: false, metadata: null });
+      expect(store.missingChunks(key)).toEqual([]);
+      expect(store.unmarkComplete(key)).toBe(false);
+      store.markComplete(key);
+      expect(() => store.list()).not.toThrow();
+
+      // The chunks left over are of an unknown version
+      await chunk(1, 'new');
+      expect(store.has(key)).toMatchObject({ exists: true, chunked: true, metadata: { md5: 'new' } });
+      expect(store.missingChunks(key)).toEqual([0, 2]);
+      await chunk(0, 'new');
+      expect(store.missingChunks(key)).toEqual([2]);
+    });
+
+    it('never appears by itself: metadata is replaced in one step', async () => {
+      await chunk(0, 'x');
+      const seen = [];
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        seen.push(JSON.parse(fs.readFileSync(metaFile(), 'utf8')).md5);
+        rename(from, to);
+      });
+      const write = vi.spyOn(fs, 'writeFileSync');
+      await chunk(1, 'x', { md5: 'newer' });
+      store.markComplete(key);
+      store.unmarkComplete(key);
+      store.put('other', Buffer.from('x'), {});
+      expect(seen.length).toBeGreaterThan(3);
+      expect(write.mock.calls.map(([file]) => file).filter((file) => !file.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('a file and its metadata change together when the disk is full', async () => {
+      const whole = 'player/api/v2/media/file/1.png';
+      store.put(whole, Buffer.from('old'), { md5: 'old' });
+      const handle = store.createTempWrite(whole, null);
+      await new Promise((resolve) => { handle.writeStream.end('changed', resolve); });
+      vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw new Error('no space left on device'); });
+      expect(() => handle.commit({ md5: 'new', size: 7 })).toThrow('no space');
+      vi.restoreAllMocks();
+      expect(fs.readFileSync(store.getPath(whole), 'utf8')).toBe('old');
+      expect(store.getMetadata(whole).md5).toBe('old');
     });
   });
 });

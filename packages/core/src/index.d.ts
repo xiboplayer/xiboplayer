@@ -41,6 +41,7 @@ export class PlayerCore {
 
   collect(): Promise<void>;
   collectNow(): Promise<void>;
+  retryDownloads(): void;
   collectOffline(): void;
 
   getNextLayout(): { layoutId: number; layoutFile: string } | null;

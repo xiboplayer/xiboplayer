@@ -126,6 +126,7 @@ export class PlayerCore extends EventEmitter {
     // CRC32 checksums for skip optimization (avoid redundant XMDS calls)
     this._lastCheckRf = null;
     this._lastCheckSchedule = null;
+    this._downloadsPending = false; // Skipped or failed: ask again even if the CRC is unchanged
 
     // Timeline recalculation guard — skip when inputs haven't changed
     this._lastTimelineFingerprint = null;
@@ -407,6 +408,13 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Ask for the downloads again at the next collection (a download failed)
+   */
+  retryDownloads() {
+    this._downloadsPending = true;
+  }
+
+  /**
    * Start collection cycle
    * Pure orchestration - emits events instead of updating UI
    */
@@ -457,9 +465,11 @@ export class PlayerCore extends EventEmitter {
       const checkSchedule = regResult.checkSchedule || '';
 
       // Get required files (skip if CRC unchanged)
-      if (!this._lastCheckRf || this._lastCheckRf !== checkRf) {
+      const rfChanged = !this._lastCheckRf || this._lastCheckRf !== checkRf;
+      const canDownload = this.displaySettings?.isInDownloadWindow?.() ?? true;
+      if (rfChanged || (this._downloadsPending && canDownload)) {
         // RequiredFiles changed — CMS may have fixed broken layouts
-        this.resetBlacklist();
+        if (rfChanged) this.resetBlacklist();
 
         log.debug('Collection step: requiredFiles');
         const rfResult = await this.xmds.requiredFiles();
@@ -467,15 +477,10 @@ export class PlayerCore extends EventEmitter {
         const files = rfResult.files || rfResult;
         const purgeItems = rfResult.purge || [];
         log.info('Required files:', files.length, purgeItems.length > 0 ? `(+ ${purgeItems.length} purge)` : '');
-        this._lastCheckRf = checkRf;
         this.emit(E.FILES_RECEIVED, files);
 
         // Cache required files for offline use
         this._offlineSave('requiredFiles', rfResult);
-
-        if (purgeItems.length > 0) {
-          this.emit(E.PURGE_REQUEST, purgeItems);
-        }
 
         // Get schedule (skip if CRC unchanged)
         if (!this._lastCheckSchedule || this._lastCheckSchedule !== checkSchedule) {
@@ -487,6 +492,13 @@ export class PlayerCore extends EventEmitter {
           this._applyNewSchedule(schedule);
           this.logUpcomingTimeline();
         }
+
+        // The schedule in use now matches this file list: delete what the CMS
+        // wants gone, except anything the player still needs
+        const inUse = new Set([...this.schedule.getDependantsMap().values()].flat());
+        for (const f of files) inUse.add(f.saveAs || (f.path || '').split('?')[0].split('/').pop());
+        const unused = purgeItems.filter(item => !inUse.has(item.storedAs));
+        if (unused.length > 0) this.emit(E.PURGE_REQUEST, unused);
 
         log.debug('Collection step: download-request + mediaInventory');
         const currentLayouts = this.schedule.getCurrentLayouts();
@@ -501,12 +513,15 @@ export class PlayerCore extends EventEmitter {
         this._lastRequiredFiles = files;
 
         // Download window enforcement (#81) — skip downloads outside configured window
-        if (this.displaySettings?.isInDownloadWindow && !this.displaySettings.isInDownloadWindow()) {
+        this._downloadsPending = !canDownload;
+        if (!canDownload) {
           const nextWindow = this.displaySettings.getNextDownloadWindow?.();
           log.info(`Outside download window, skipping downloads${nextWindow ? ` (next: ${nextWindow.toLocaleTimeString()})` : ''}`);
         } else {
           this.emit(E.DOWNLOAD_REQUEST, { layoutOrder, files, layoutDependants: Object.fromEntries(this.schedule.getDependantsMap()) });
         }
+        // Only now: an error above must not hide this change from the next collection
+        this._lastCheckRf = checkRf;
 
         // Non-blocking cache analysis (stale media detection)
         if (this.cacheAnalyzer) {

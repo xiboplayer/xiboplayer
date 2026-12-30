@@ -6,3 +6,4 @@ export { attachSyncRelay } from './sync-relay.js';
 export { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 export { migrateContentCache } from './migrate-cache.js';
 export { detectGPUs, selectGPU, getMemoryTuning, getHardwareConfig, GPU_VENDORS } from './hardware.js';
+export { loadConfigFile, writeConfigFile } from './config-file.js';
