@@ -298,12 +298,12 @@ export function buildScheduleQueue(allLayouts, durations, options = {}) {
     // Cap at 2 hours to prevent absurd periods
     if (periodSeconds > 7200) periodSeconds = 7200;
   } else {
-    // No rate-limited layouts — single round-robin cycle
-    const totalDuration = allLayouts.reduce((sum, l) => sum + getDuration(l.file), 0)
-      + (defaultLayout && !allLayouts.some(l => l.file === defaultLayout)
-        ? getDuration(defaultLayout)
-        : 0);
-    periodSeconds = totalDuration || defaultDuration;
+    // No rate-limited layouts: one round in which each layout that can play
+    // plays once. The default layout and lower priorities never get a turn, so
+    // their time does not count; it would be filled by playing the first again.
+    periodSeconds = getPlayableLayouts(allLayouts, new Map(), 0)
+      .reduce((sum, file) => sum + getDuration(file), 0)
+      || getDuration(defaultLayout);
   }
 
   // Step 2: Simulate playback for one period using getPlayableLayouts()
