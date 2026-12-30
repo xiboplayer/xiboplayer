@@ -8,7 +8,6 @@
  * written to disk. So a name in the archive cannot point outside of it, and
  * there is nothing to clean up when the archive is replaced or deleted.
  */
-import { Readable } from 'stream';
 import { buffer } from 'stream/consumers';
 import { pipeline } from 'stream/promises';
 import zlib from 'zlib';
@@ -95,19 +94,19 @@ async function listFiles(size, read) {
   return new Map(files.map(([name, file]) => [name.slice(folder.length), file]));
 }
 
-/** Pass on the bytes from start to end, and fail if they are not all there */
-function cut(start, end) {
-  return async function* (source) {
-    let at = 0;
-    for await (const data of source) {
-      const from = Math.max(start - at, 0);
-      const wanted = data.subarray(from, end + 1 - at);
-      if (wanted.length) yield wanted;
-      at += data.length;
-      if (at > end) return;
-    }
-    throw new Error('The file is shorter than announced');
-  };
+/** The bytes from start to end of a compressed file; fails if they are not all there */
+async function* unpack(packed, start, end) {
+  const unpacked = zlib.createInflateRaw();
+  // The loop below gets the errors. It leaves early once it has enough, which is none
+  pipeline(packed, unpacked).catch(() => {});
+  let at = 0;
+  for await (const data of unpacked) {
+    const wanted = data.subarray(Math.max(start - at, 0), end + 1 - at);
+    if (wanted.length) yield wanted;
+    at += data.length;
+    if (at > end) return;
+  }
+  throw new Error('The file is shorter than announced');
 }
 
 /**
@@ -140,7 +139,7 @@ export function registerHtmlPackages(app, { getStore, storeKey, startFileAnswer,
 
   app.get('/html-package/:storedAs/{*file}', async (req, res) => {
     const { storedAs } = req.params;
-    const name = [req.params.file ?? ''].flat().join('/') + (req.path.endsWith('/') ? '/index.html' : '');
+    const name = [req.params.file ?? ''].flat().join('/').replace(/\/+$/, '/') + (req.path.endsWith('/') ? 'index.html' : '');
     try {
       const archive = open(storedAs);
       const file = (await archive?.files)?.get(name.replace(/^\/+/, ''));
@@ -161,14 +160,14 @@ export function registerHtmlPackages(app, { getStore, storeKey, startFileAnswer,
       const part = startFileAnswer(req, res, file.size, type);
       if (!part) return;
       if (part.end < part.start) return res.end();
-      if (file.method === 0) {
-        await pipeline(Readable.from(archive.range(start + part.start, start + part.end)), res);
-      } else {
-        await pipeline(archive.range(start, start + file.packedSize - 1), zlib.createInflateRaw(), cut(part.start, part.end), res);
-      }
+      const bytes = file.method === 0
+        ? archive.range(start + part.start, start + part.end)
+        : unpack(archive.range(start, start + file.packedSize - 1), part.start, part.end);
+      await pipeline(bytes, res);
     } catch (error) {
       if (error.code === 'ERR_STREAM_PREMATURE_CLOSE') return; // the page does not need it any more
       log.error(`HTML package ${storedAs} cannot be used: ${error.message}`);
+      if (!(error instanceof PackageError)) lists.delete(storedAs); // it may work the next time
       if (res.headersSent) res.destroy();
       else res.status(error instanceof PackageError ? 422 : 500).end();
     }

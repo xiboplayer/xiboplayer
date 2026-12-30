@@ -8,10 +8,12 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computeCmsId } from '@xiboplayer/utils';
 import { ContentStore } from './content-store.js';
 import { createProxyApp } from './proxy.js';
 
+const cmsUrl = 'https://cms.example.com';
 const KEY = 'player/api/v2/media/file/12.htz';
 let dataDir, store, server, port;
 
@@ -64,9 +66,9 @@ const save = (files, comment) => store.put(KEY, zip(files, comment), { contentTy
 
 beforeEach(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'html-package-'));
-  store = new ContentStore(path.join(dataDir, 'media'));
+  store = new ContentStore(path.join(dataDir, 'cache', computeCmsId(cmsUrl), 'media'));
   store.init();
-  server = http.createServer(createProxyApp({ pwaPath: os.tmpdir(), dataDir }));
+  server = http.createServer(createProxyApp({ pwaPath: os.tmpdir(), dataDir, pwaConfig: { cmsUrl } }));
   await new Promise((resolve) => { server.listen(0, 'localhost', resolve); });
   port = server.address().port;
 });
@@ -178,5 +180,16 @@ describe('HTML packages', () => {
     expect((await get('12.htz/long.txt')).text).toBe('aaaaaaaaaa');
     await expect(get('12.htz/short.txt')).rejects.toThrow();
     expect((await get('12.htz/long.txt')).status).toBe(200);
+  });
+
+  it('answers without errors in the log', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    save({ 'index.html': 'x'.repeat(100000), 'empty.txt': '' });
+    expect((await get('12.htz/index.html')).text).toHaveLength(100000);
+    expect((await get('12.htz/index.html', { Range: 'bytes=0-9' })).text).toHaveLength(10);
+    expect(await get('12.htz/empty.txt')).toMatchObject({ status: 200, text: '' });
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 });
