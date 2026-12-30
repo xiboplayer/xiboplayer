@@ -396,6 +396,21 @@ describe('StatsCollector', () => {
 });
 
 describe('formatStats', () => {
+  it('keeps every value inside its attribute', () => {
+    const nasty = '"><stat a="';
+    const xml = formatStats([{
+      type: nasty, start: new Date(0), end: new Date(0), scheduleId: nasty, layoutId: nasty, widgetId: nasty,
+      tag: nasty, count: nasty, duration: nasty, engagements: [{ tag: nasty, duration: nasty, count: nasty }],
+    }, {
+      type: 'event', start: new Date(0), end: new Date(0), scheduleId: 1, layoutId: 2, widgetId: nasty, tag: nasty, count: 1, duration: 0,
+    }]);
+    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    expect(doc.querySelector('parsererror')).toBeNull();
+    expect(doc.querySelectorAll('stat')).toHaveLength(2);
+    expect(doc.querySelector('stat').getAttribute('duration')).toBe(nasty);
+    expect(doc.querySelector('engagement').getAttribute('count')).toBe(nasty);
+  });
+
   it('should format empty stats', () => {
     const xml = formatStats([]);
     expect(xml).toBe('<stats></stats>');

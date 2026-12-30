@@ -21,6 +21,7 @@ describe('isNamedCmsFile', () => {
     ['a script by the link of the CMS', SCRIPT, link('file=dataSet_3.js&displayId=4&type=P&itemId=3&fileType=data_connector')],
     ['a script over GetDependency', SCRIPT, { cmsUrl, soapFile: { type: 'dependency', id: '3', fileType: 'data_connector' } }],
     ['a CMS address that ends in a slash', LAYOUT, { ...link('file=12.xlf&displayId=4&type=L&itemId=12'), cmsUrl: `${cmsUrl}/` }],
+    ['a CMS address that ends in several slashes', LAYOUT, { ...link('file=12.xlf&displayId=4&type=L&itemId=12'), cmsUrl: `${cmsUrl}//` }],
   ])('accepts %s', (_name, key, request) => {
     expect(isNamedCmsFile(key, request)).toBe(true);
   });
