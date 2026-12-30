@@ -11,6 +11,7 @@
 import { buffer } from 'stream/consumers';
 import { pipeline } from 'stream/promises';
 import zlib from 'zlib';
+import { withoutTrailingSlashes } from '@xiboplayer/utils';
 
 const END_SIZE = 22;
 const MAX_COMMENT = 0xffff;
@@ -139,7 +140,8 @@ export function registerHtmlPackages(app, { getStore, storeKey, startFileAnswer,
 
   app.get('/html-package/:storedAs/{*file}', async (req, res) => {
     const { storedAs } = req.params;
-    const name = [req.params.file ?? ''].flat().join('/').replace(/\/+$/, '/') + (req.path.endsWith('/') ? 'index.html' : '');
+    const requested = [req.params.file ?? ''].flat().join('/');
+    const name = req.path.endsWith('/') ? `${withoutTrailingSlashes(requested)}/index.html` : requested;
     try {
       const archive = open(storedAs);
       const file = (await archive?.files)?.get(name.replace(/^\/+/, ''));
