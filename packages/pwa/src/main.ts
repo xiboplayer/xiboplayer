@@ -14,9 +14,10 @@ import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { FaultList } from '@xiboplayer/stats';
+import { CmsTransfer, restartWithoutCaches } from './cms-transfer.js';
 import { DataConnectorScripts } from './data-connectors.js';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
-import { startHeartbeat } from './heartbeat.js';
+import { isLocalServer, startHeartbeat } from './heartbeat.js';
 import { LayoutStatus } from './layout-status.js';
 import { MousePointer } from './mouse-pointer.js';
 import { applyPlayerArea } from './player-area.js';
@@ -600,7 +601,18 @@ class PwaPlayer {
       this.updateStatus('Collecting data from CMS...');
     });
 
+    const cmsTransfer = new CmsTransfer({
+      config,
+      register: (connection) => new XmdsClient(connection).registerDisplay(),
+      flush: () => Promise.all([this.submitStats(), this.submitLogs()]),
+      localServer: isLocalServer(window.location.href),
+      saveShellConfig: (window as any).electronAPI?.setConfig,
+      restart: restartWithoutCaches,
+    });
+
     this.core.on(E.REGISTER_COMPLETE, (regResult: any) => {
+      cmsTransfer.check(regResult.settings);
+
       const displayName = this.displaySettings?.getDisplayName() || regResult.displayName || config.hardwareKey;
       this.updateStatus(`Registered: ${displayName}`);
 

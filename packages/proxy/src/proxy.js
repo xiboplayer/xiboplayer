@@ -21,6 +21,7 @@ import cors from 'cors';
 const execPromise = promisify(exec);
 import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
 import { isNamedCmsFile } from './cms-files.js';
+import { readNewCmsAddress } from './cms-transfer.js';
 import { ContentStore } from './content-store.js';
 import { openStream, readText, rewritePlaylist, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
@@ -318,6 +319,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // Update in-memory config — merge the accepted fields (takes effect on next page load injection)
     currentPwaConfig = { ...(currentPwaConfig || {}), ...updates };
 
+    if (cmsUrl) newCmsAddress = '';
+
     // Reinitialize ContentStore if CMS URL changed (new CMS-namespaced directory)
     if (dataDir && cmsUrl) {
       const newCmsId = computeCmsId(cmsUrl);
@@ -406,7 +409,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (!origin) return res.status(400).json({ error: 'Invalid cms parameter' });
       // Not known yet when only the browser remembers the CMS (webOS)
       const configured = currentPwaConfig?.cmsUrl;
-      if (configured && origin !== httpOrigin(configured)) {
+      const isConfigured = Boolean(configured) && origin === httpOrigin(configured);
+      if (configured && !isConfigured && origin !== httpOrigin(newCmsAddress)) {
         logProxy.warn(`Refused XMDS call to ${origin}: not the configured CMS`);
         return res.status(403).json({ error: 'Not the configured CMS' });
       }
@@ -436,7 +440,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (contentType) res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
       const responseText = await response.text();
-      if (configured) rememberHttpCommands(responseText);
+      if (isConfigured) rememberRegistration(responseText);
       res.status(response.status).send(responseText);
       logProxy.info(`${response.status} (${responseText.length} bytes)`);
     } catch (error) {
@@ -514,8 +518,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // names the command; only those in the last registration answer of the CMS,
   // or in a layout that this server got from it, are sent, as the CMS wrote them.
   let httpCommands = new Set();
-  function rememberHttpCommands(answer) {
+  // The CMS that the configured one sends its players to: /xmds-proxy lets the
+  // player register there before it moves.
+  let newCmsAddress = '';
+  function rememberRegistration(answer) {
     httpCommands = readHttpCommands(answer) ?? httpCommands;
+    newCmsAddress = readNewCmsAddress(answer) ?? newCmsAddress;
   }
 
   function isInCmsLayout(command, layoutId) {
@@ -1261,7 +1269,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       res.status(response.status);
       if (req.method === 'POST' && req.path === `${PLAYER_API}/displays`) {
         const text = await response.text();
-        rememberHttpCommands(text);
+        rememberRegistration(text);
         return res.send(text);
       }
       if (response.body) {

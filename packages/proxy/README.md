@@ -74,7 +74,7 @@ Creates the app and starts listening. Returns `Promise<{ server, port }>`.
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `/xmds-proxy?cms=URL` | ALL | Proxies XMDS SOAP requests to `URL/xmds.php` (the configured CMS only) |
+| `/xmds-proxy?cms=URL` | ALL | Proxies XMDS SOAP requests to `URL/xmds.php` (only the configured CMS, and the one it tells the player to move to) |
 | `/http-command` | POST | Sends an HTTP command of the CMS to a device: `{ commandString }` as received at registration, or `{ commandString, layoutId }` for one written in that layout; answers `{ status, body, truncated }` |
 | `/html-package/{archive}/{file}` | GET | A file of a stored HTML package (`.htz`), read from the archive |
 | `/api/*` | ALL | Forward proxy to CMS REST API (injects JWT Bearer token) |
