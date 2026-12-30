@@ -354,7 +354,7 @@ export class RendererLite {
     this._stateStore = null;
     this._stateUnsubscribe = null;
 
-    // Which items may play now (day parts)
+    // Which items may play now (day parts and data)
     this._conditions = new PlayConditions({ log: this.log, onCheck: () => this._recheckRegions() });
 
     // Layout preload pool (2-layout pool for instant transitions)
@@ -901,9 +901,9 @@ export class RendererLite {
     // legacy translator output keep working.
     //
     // xpIf is the runtime guard expression — evaluated at show time
-    // against the injected XpStateStore. xpDayPart / xpDatasource /
-    // xpJsonpath / xpMatch / xpBegin / xpEnd are captured for
-    // completeness (same-shape gates, handled by other subsystems).
+    // against the injected XpStateStore. xpDayPart and xpMatch (with
+    // xpDatasource and xpJsonpath) say when the item may play, see
+    // play-conditions.js. xpBegin / xpEnd are captured for completeness.
     // See xp-translation-matrix.md.
     const xpIf = options.xpIf ?? mediaEl.getAttribute('xpIf') ?? null;
     const xpDayPart = options.xpDayPart ?? mediaEl.getAttribute('xpDayPart') ?? null;
@@ -2754,7 +2754,7 @@ export class RendererLite {
     playNext();
   }
 
-  // ── Items with conditions (day parts) ────────────────────────────
+  // ── Items with conditions (day parts and data) ───────────────────
 
   /**
    * Set the time zone in which the hours of the day parts are read.
@@ -2764,17 +2764,37 @@ export class RendererLite {
     this._conditions.setTimeZone(timeZone);
   }
 
+  /**
+   * Set the client that gets the data for the items with `xpMatch`.
+   * @param {{subscribe: Function}|null} client - DatasourceClient, or null for none
+   */
+  setDatasourceClient(client) {
+    this._conditions.setClient(client);
+  }
+
+  /** End the subscriptions to data that no playing region needs any more */
+  _releaseSources() {
+    this._conditions.keepSources(this._playingRegions().flatMap((region) => region.widgets));
+  }
+
+  /** The regions of the layout and of all overlays */
+  _playingRegions() {
+    const overlays = [...this.activeOverlays.values()];
+    return [this, ...overlays].flatMap(({ regions }) => [...regions.values()]);
+  }
+
   /** Update region.fitting: the indexes that may play now, or null when all of them may */
   _updateFitting(region) {
     if (region.isDrawer || !this._conditions.apply(region.widgets)) {
       region.fitting = null;
       return;
     }
-    region.fitting = this._conditions.fitting(region.widgets);
+    const { widgets, currentIndex } = region;
+    region.fitting = this._conditions.fitting(widgets, currentIndex);
     if (region.fitting.size === 0 && this._mustNotBeEmpty(region)) {
-      region.fitting = this._conditions.lastToEnd(region.widgets);
+      region.fitting = this._conditions.lastToEnd(widgets, currentIndex);
     }
-    this._conditions.watch();
+    if (this._conditions.dependOnTime(widgets)) this._conditions.watch();
   }
 
   /**
@@ -2827,14 +2847,16 @@ export class RendererLite {
 
   /**
    * Look again at the conditions of all the regions that play.
-   * @returns {boolean} Whether any region has items with conditions
+   * @returns {boolean} Whether any region has items with a day part
    */
   _recheckRegions() {
-    const overlayRegions = [...this.activeOverlays.values()].flatMap((overlay) => [...overlay.regions.values()]);
-    const mainRegions = [...this.regions.values()];
+    const main = new Set(this.regions.values());
     const isMainPlaying = !this._paused && !this.layoutEndEmitted;
-    for (const region of [...(isMainPlaying ? mainRegions : []), ...overlayRegions]) this._recheckRegion(region);
-    return [...mainRegions, ...overlayRegions].some((region) => region.fitting);
+    const regions = this._playingRegions();
+    for (const region of regions) {
+      if (isMainPlaying || !main.has(region)) this._recheckRegion(region);
+    }
+    return regions.some((region) => region.fitting && this._conditions.dependOnTime(region.widgets));
   }
 
   /** Take off at once the item that must not play any more; leave alone the one that still may */
@@ -4013,6 +4035,7 @@ export class RendererLite {
     this.currentLayout = preloaded.layout;
     this.currentLayoutId = layoutId;
     this.regions = preloaded.regions;
+    this._releaseSources();
 
     // SMIL State Track B — apply xp-state-init on layout activation
     // (parity with the non-preload path in renderLayout). Preloaded
@@ -4327,6 +4350,7 @@ export class RendererLite {
     }
 
     this.regions.clear();
+    this._releaseSources();
 
     // Emit LAST — re-entrant renderLayout() sees currentLayout=null,
     // so stopCurrentLayout() returns early. No cascade.
@@ -4556,6 +4580,7 @@ export class RendererLite {
 
     // Remove from active overlays
     this.activeOverlays.delete(layoutId);
+    this._releaseSources();
 
     // Emit overlay end event
     this.emit('overlayEnd', layoutId);

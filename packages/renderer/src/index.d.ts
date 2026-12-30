@@ -61,6 +61,8 @@ export class RendererLite {
 
   /** Time zone in which the day parts of the design are read; null for the one of the computer. */
   setTimeZone(timeZone: string | null): void;
+  /** DatasourceClient that gets the data for the items with `xpMatch`; null for none. */
+  setDatasourceClient(client: { subscribe(...args: any[]): () => void } | null): void;
 
   renderOverlay(xlfXml: string, layoutId: number, priority?: number): Promise<void>;
   stopOverlay(layoutId: number): void;

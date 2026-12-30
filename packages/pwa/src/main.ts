@@ -1284,6 +1284,7 @@ class PwaPlayer {
       fetchTimeoutMs: 10_000,
     });
     this._datasourceBridge = attachHostBridge(this.datasourceClient, window);
+    this.renderer.setDatasourceClient(this.datasourceClient); // For the items with xpMatch
 
     // Same-origin escape hatch: widgets hosted on a same-origin blob: URL
     // (default path for translator output) can access the client directly
