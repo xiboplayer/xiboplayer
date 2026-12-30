@@ -112,6 +112,45 @@ describe('RendererLite — day parts', () => {
       expect(onScreen('commands')).toEqual(['coffee']);
     });
 
+    describe('left alone by the hours of the other items', () => {
+      const night = other.replace('"logo"', '"night"').replace('</options>', '<xpDayPart>22:00-23:00</xpDayPart></options>');
+      const run = [];
+
+      async function play(item) {
+        run.length = 0;
+        renderer.on('widgetCommand', ({ commandCode }) => run.push(commandCode));
+        await renderer.renderLayout(`
+          <layout width="1920" height="1080" duration="86400" bgcolor="#112233">
+            <region id="commands" width="100" height="100" top="0" left="0">${item}${night}</region>
+            <region id="other" width="100" height="100" top="0" left="0">${other}</region>
+          </layout>`, 1);
+        await wait(MINUTE);
+      }
+
+      it.each([0, 10])('runs once, with a duration of %d s', async (seconds) => {
+        await play(command('on', '<commandCode>screen-on</commandCode>').replace('duration="10"', `duration="${seconds}"`));
+        expect(run).toEqual(['screen-on']);
+      });
+
+      it('takes turns with the other item when its hours begin', async () => {
+        clock('21:59:30');
+        await play(command('on', '<commandCode>screen-on</commandCode>'));
+        const seen = [onScreen('commands')];
+        await wait(10_000);
+        seen.push(onScreen('commands'));
+        expect(seen).toContainEqual(['night']);
+        expect(run.length).toBeGreaterThan(1);
+      });
+
+      it('does not start another item without duration more than once a second', async () => {
+        let starts = 0;
+        renderer.on('widgetStart', ({ widgetId }) => { if (widgetId === 'brief') starts += 1; });
+        await play(other.replace('"logo"', '"brief"').replace('duration="10"', 'duration="0"'));
+        expect(starts).toBeGreaterThan(0);
+        expect(starts).toBeLessThanOrEqual(61);
+      });
+    });
+
     it('does not count as something on screen', async () => {
       await renderer.renderLayout(`
         <layout width="1920" height="1080" duration="86400" bgcolor="#112233">

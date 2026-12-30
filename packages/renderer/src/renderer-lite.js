@@ -2656,7 +2656,7 @@ export class RendererLite {
 
       showFn(regionId, widgetIndex);
 
-      const duration = widget.duration * 1000;
+      const duration = this._turnDuration(region, widget);
       this.log.info(`Region ${regionId} widget ${widget.id} (${widget.type}) playing for ${widget.duration}s (useDuration=${widget.useDuration}, index ${widgetIndex}/${region.widgets.length})`);
       region.timer = setTimeout(() => {
         this._handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext);
@@ -2664,6 +2664,15 @@ export class RendererLite {
     };
 
     playNext();
+  }
+
+  /**
+   * How long an item has its turn, in ms. When no item that may play has a duration, they
+   * would start again at once and without end: then each turn lasts a second.
+   */
+  _turnDuration(region, widget) {
+    const lasts = ({ duration }, index) => duration > 0 && (region.fitting?.has(index) ?? true);
+    return (region.widgets.some(lasts) ? widget.duration : Math.max(widget.duration, 1)) * 1000;
   }
 
   /**
@@ -2707,6 +2716,23 @@ export class RendererLite {
    * Handle widget cycle end — shared logic for timer-based and event-based cycling
    */
   _handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext) {
+    // A command left alone by the conditions of the other items keeps its turn, as it does when it is
+    // the only item of a region. Another turn would run it again.
+    if (isCommand(widget) && region.fitting) {
+      this._updateFitting(region);
+      if (this._fittingIndex(region, widgetIndex + 1) === widgetIndex) {
+        if (!region.complete) {
+          region.complete = true;
+          onCycleComplete?.();
+        }
+        if (this.layoutEndEmitted) return;
+        region.timer = setTimeout(() => {
+          this._handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext);
+        }, this._turnDuration(region, widget));
+        return;
+      }
+    }
+
     // Emit widgetAction if widget has a webhook URL configured
     if (widget.webhookUrl) {
       this.emit('widgetAction', {
@@ -3491,12 +3517,13 @@ export class RendererLite {
   }
 
   /**
-   * Ask the player to run the commands of a widget that starts
+   * Ask the player to run the commands of a widget that starts, unless its `xpIf` hides it
    * @param {Object} widget
    * @param {string} regionId
    * @param {number} layoutId - The layout, or overlay, that holds the widget
    */
   _runWidgetCommands(widget, regionId, layoutId) {
+    if (!this._evaluateXpIf(widget)) return;
     for (const { commandCode, commandString } of widget.commands || []) {
       this.emit('widgetCommand', { commandCode, commandString, widgetId: widget.id, regionId, layoutId });
     }
