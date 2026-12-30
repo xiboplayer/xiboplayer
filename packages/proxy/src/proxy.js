@@ -27,7 +27,7 @@ import { openStream, readText, rewritePlaylist, streamType } from './stream-fetc
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
-import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readLayoutHttpCommands, readStart } from './commands.js';
+import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readCommands, readLayoutCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { registerConnectorRelay } from './connector-relay.js';
 import { registerHtmlPackages } from './html-package.js';
@@ -489,6 +489,32 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // on the HTTP server; nothing is logged, on purpose.
   app.post('/heartbeat', (_req, res) => res.status(204).end());
 
+  // ─── Commands of the CMS ─────────────────────────────────────────
+  // The page names a command by its text. Only those in the last registration
+  // answer of the CMS, or in a layout that this server got from it, are run or
+  // sent, exactly as the CMS wrote them.
+  let cmsCommands = new Set();
+  // The CMS that the configured one sends its players to: /xmds-proxy lets the
+  // player register there before it moves.
+  let newCmsAddress = '';
+  function rememberRegistration(answer) {
+    cmsCommands = readCommands(answer) ?? cmsCommands;
+    newCmsAddress = readNewCmsAddress(answer) ?? newCmsAddress;
+  }
+
+  function readCommandsOfLayout(layoutId) {
+    const xlf = /^\d+$/.test(layoutId) && readCmsFile(`${STORE_PREFIX}/layouts/${layoutId}`);
+    return xlf ? readLayoutCommands(xlf) : [];
+  }
+
+  /** @returns {string|undefined} the CMS's own text of the command, undefined if it sent no such command */
+  function findCmsCommand({ commandString, layoutId } = {}) {
+    if (typeof commandString !== 'string') return undefined;
+    const asked = normalizeCommand(commandString);
+    const isAsked = (command) => command === asked;
+    return [...cmsCommands].find(isAsked) ?? [...readCommandsOfLayout(layoutId)].find(isAsked);
+  }
+
   // ─── Shell Command Execution (#202) ─────────────────────────────
   // Execute native shell commands from CMS (widget/display commands).
   // Gated by allowShellCommands option (default: false).
@@ -498,7 +524,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       logServer.warn('Shell command rejected (allowShellCommands: false)');
       return res.json({ success: false, reason: 'Shell commands disabled' });
     }
-    const { cmd, reason } = parseCommand(req.body?.commandString);
+    const command = findCmsCommand(req.body);
+    if (command === undefined) {
+      logServer.warn('Shell command refused: not one the CMS has sent');
+      return res.status(403).json({ success: false, reason: 'Not a command from the CMS' });
+    }
+    const { cmd, reason } = parseCommand(command);
     if (!cmd) return res.json({ success: false, reason });
 
     const label = commandLabel(cmd);
@@ -515,27 +546,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // ─── HTTP commands ────────────────────────────────────────────────
   // CMS commands of the form "http|address|type|options" go to devices, mostly
-  // on the local network, that a page cannot reach because of CORS. The page
-  // names the command; only those in the last registration answer of the CMS,
-  // or in a layout that this server got from it, are sent, as the CMS wrote them.
-  let httpCommands = new Set();
-  // The CMS that the configured one sends its players to: /xmds-proxy lets the
-  // player register there before it moves.
-  let newCmsAddress = '';
-  function rememberRegistration(answer) {
-    httpCommands = readHttpCommands(answer) ?? httpCommands;
-    newCmsAddress = readNewCmsAddress(answer) ?? newCmsAddress;
-  }
-
-  function isInCmsLayout(command, layoutId) {
-    const xlf = /^\d+$/.test(layoutId) && readCmsFile(`${STORE_PREFIX}/layouts/${layoutId}`);
-    return Boolean(xlf) && readLayoutHttpCommands(xlf).has(command);
-  }
-
+  // on the local network, that a page cannot reach because of CORS.
   app.post('/http-command', async (req, res) => {
-    const { commandString, layoutId } = req.body || {};
-    const command = typeof commandString === 'string' ? normalizeCommand(commandString) : '';
-    if (!httpCommands.has(command) && !isInCmsLayout(command, layoutId)) {
+    const command = findCmsCommand(req.body);
+    if (!command?.startsWith('http|')) {
       logServer.warn('HTTP command refused: not one the CMS has sent');
       return res.status(403).json({ error: 'Not a command from the CMS' });
     }
