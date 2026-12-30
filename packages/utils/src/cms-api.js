@@ -18,6 +18,7 @@
  */
 
 import { createLogger } from './logger.js';
+import { withoutTrailingSlashes } from './url.js';
 
 const log = createLogger('CmsApi');
 
@@ -30,7 +31,7 @@ export class CmsApiClient {
    * @param {string} [options.apiToken] - Pre-configured bearer token (skips OAuth2 flow)
    */
   constructor({ baseUrl, clientId, clientSecret, apiToken } = {}) {
-    this.baseUrl = (baseUrl || '').replace(/\/+$/, '');
+    this.baseUrl = withoutTrailingSlashes(baseUrl || '');
     this.clientId = clientId || null;
     this.clientSecret = clientSecret || null;
     this.accessToken = apiToken || null;

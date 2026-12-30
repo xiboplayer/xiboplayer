@@ -14,7 +14,7 @@
  *
  * Same public API as XmdsClient — drop-in replacement.
  */
-import { createLogger, fetchWithRetry, PLAYER_API } from '@xiboplayer/utils';
+import { createLogger, fetchWithRetry, PLAYER_API, withoutTrailingSlashes } from '@xiboplayer/utils';
 import { enrichStatus } from './status-enrichment.js';
 
 const log = createLogger('REST');
@@ -51,7 +51,7 @@ export class RestClient {
       return `${window.location.origin}${PLAYER_API}`;
     }
     const base = this.config.restApiUrl || `${this.config.cmsUrl}${PLAYER_API}`;
-    return base.replace(/\/+$/, '');
+    return withoutTrailingSlashes(base);
   }
 
   /**
@@ -541,7 +541,7 @@ export class RestClient {
       // In proxy mode, probe the local proxy's forward route instead of the CMS directly (avoids CORS)
       const isProxy = typeof window !== 'undefined' &&
         (window.electronAPI?.isElectron || window.location.hostname === 'localhost');
-      const base = isProxy ? '' : cmsUrl.replace(/\/+$/, '');
+      const base = isProxy ? '' : withoutTrailingSlashes(cmsUrl);
       const url = `${base}${PLAYER_API}/health`;
       const timeoutMs = retryOptions?.timeoutMs || 8000;
       const fetchOptions = { method: 'GET' };
