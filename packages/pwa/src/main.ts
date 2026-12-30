@@ -8,12 +8,13 @@
  */
 
 import { RendererLite } from '@xiboplayer/renderer';
-import { StoreClient, DownloadManager, BARRIER } from '@xiboplayer/cache';
+import { StoreClient, DownloadManager, BARRIER, md5Hex } from '@xiboplayer/cache';
 import { PlayerCore, CORE_EVENTS as E } from '@xiboplayer/core';
 import { parseLayoutDuration, parseLayoutFile } from '@xiboplayer/schedule';
 import { createLogger, registerLogSink, PLAYER_API } from '@xiboplayer/utils';
 import { DatasourceClient, attachHostBridge } from '@xiboplayer/datasource';
 import { FaultList } from '@xiboplayer/stats';
+import { DataConnectorScripts } from './data-connectors.js';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { startHeartbeat } from './heartbeat.js';
 import { LayoutStatus } from './layout-status.js';
@@ -102,6 +103,7 @@ class PwaPlayer {
   private _fileIdToSaveAs: Map<string, string> = new Map(); // Numeric file ID → storedAs filename
   private _cachedMediaKeys: Set<string> = new Set(); // saveAs keys confirmed cached (avoids HEAD 404s)
   private protocolDetector: any = null; // CMS protocol auto-detector
+  private dataConnectors!: DataConnectorScripts;
   private datasourceClient: DatasourceClient | null = null; // Shared xp:datasource cache (#235 G9)
   private _datasourceBridge: { destroy(): void; stats(): { subscribers: number } } | null = null;
 
@@ -552,7 +554,8 @@ class PwaPlayer {
       this.displaySettings.on('settings-applied', () => {
         const container = document.getElementById('player-container');
         if (!container) return;
-        (pointer ??= new MousePointer(container)).apply(this.displaySettings.getSetting('enableMouse'));
+        pointer ??= new MousePointer(container);
+        pointer.apply(this.displaySettings.getSetting('enableMouse'));
         const area = this.displaySettings.getPlayerArea();
         applyPlayerArea(container, area);
         const key = JSON.stringify(area);
@@ -605,6 +608,8 @@ class PwaPlayer {
       if (this.displaySettings) {
         document.title = `xiboplayer - ${this.displaySettings.getDisplayName()}`;
       }
+
+      this.dataConnectors.setTags(regResult.tags);
 
       // Set display location from CMS settings
       const lat = parseFloat(regResult?.settings?.latitude);
@@ -1254,6 +1259,13 @@ class PwaPlayer {
    */
   private setupDataConnectorNotify() {
     const dcManager = this.core.getDataConnectorManager();
+    this.dataConnectors = new DataConnectorScripts(dcManager, {
+      md5: md5Hex,
+      onDamaged: (name) => {
+        store.remove([{ type: `${STORE_PREFIX}/dependencies`, id: name }]);
+        this.core.retryDownloads();
+      },
+    });
     dcManager.on('data-changed', (dataKey: string) => {
       const iframes = document.querySelectorAll<HTMLIFrameElement>('iframe');
       const message = { ctrl: 'rtNotifyData', data: { dataKey } };
@@ -1629,6 +1641,7 @@ class PwaPlayer {
     } else {
       // Dependencies, widgets, datasets — track by storeKey
       this._cachedMediaKeys.add(fileId);
+      this.dataConnectors.fileReady(fileId);
     }
 
     // Debounced duration probe — run after downloads settle
@@ -1652,6 +1665,7 @@ class PwaPlayer {
    * can be located whether or not a download is started.
    */
   private rememberStoredNames(files: any[]) {
+    this.dataConnectors.setFiles(files);
     for (const f of files) {
       if (f.saveAs) {
         this._fileIdToSaveAs.set(String(f.id), f.saveAs);

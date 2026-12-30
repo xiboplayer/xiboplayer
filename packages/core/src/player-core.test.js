@@ -1526,6 +1526,48 @@ describe('PlayerCore', () => {
     });
   });
 
+  describe('data connectors', () => {
+    const connector = { dataSetId: '3', js: 'dataSet_3.js', dataParams: '' };
+    let run;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      run = vi.fn(() => ({ stop: vi.fn() }));
+      core.dataConnectorManager.setRunner(run);
+    });
+
+    afterEach(() => {
+      core.cleanup();
+      vi.useRealTimers();
+    });
+
+    it('run with the cached schedule when the CMS cannot be reached', () => {
+      mockSchedule.getDataConnectors.mockReturnValue([connector]);
+      core.collectOffline();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0][0]).toEqual(connector);
+    });
+
+    it('start on time, without waiting for a collection', () => {
+      mockSchedule.getNextDataConnectorChange = vi.fn()
+        .mockReturnValueOnce(new Date(Date.now() + 60000)).mockReturnValue(null);
+      core.checkSchedule();
+      expect(run).not.toHaveBeenCalled();
+      mockSchedule.getDataConnectors.mockReturnValue([connector]);
+      vi.advanceTimersByTime(61000);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('can set schedule criteria', () => {
+      mockSchedule.setCriteriaValues = vi.fn();
+      mockSchedule.getDataConnectors.mockReturnValue([connector]);
+      core.checkSchedule();
+      run.mock.calls[0][1].setCriteria('queue', '5', 60);
+      vi.advanceTimersByTime(1000);
+      expect(mockSchedule.setCriteriaValues).toHaveBeenCalledWith([{ metric: 'queue', value: '5', ttl: 60 }]);
+    });
+  });
+
   describe('refreshDataConnectors', () => {
     beforeEach(() => {
       // Stub refreshAll on the real DataConnectorManager instance
@@ -3287,4 +3329,3 @@ describe('PlayerCore', () => {
     });
   });
 });
-

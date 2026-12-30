@@ -9,3 +9,4 @@ export { DownloadManager, FileDownload, LayoutTaskBuilder, BARRIER, isUrlExpired
 export { CacheAnalyzer } from './cache-analyzer.js';
 export { cacheWidgetHtml } from './widget-html.js';
 export { FILE_TYPES, getFileTypeConfig } from './file-types.js';
+export { md5Hex } from './md5.js';

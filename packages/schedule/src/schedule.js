@@ -48,11 +48,32 @@ export class ScheduleManager {
   }
 
   /**
-   * Get data connectors from current schedule
-   * @returns {Array} Data connector configurations, or empty array
+   * Get the data connectors that are to run now, at most one per data set.
+   * @param {Date} [now]
+   * @returns {Array} Data connectors of the schedule
    */
-  getDataConnectors() {
-    return this.schedule?.dataConnectors || [];
+  getDataConnectors(now = new Date()) {
+    const active = new Map(); // data set → connector
+    for (const connector of this.schedule?.dataConnectors || []) {
+      if (!this.isTimeActive(connector, now) || !this.matchesCriteria(connector, now)) continue;
+      if (connector.isGeoAware && !this.isWithinGeoFence(connector.geoLocation)) continue;
+      const other = active.get(connector.dataSetId);
+      if (!other || (connector.priority || 0) > (other.priority || 0)) active.set(connector.dataSetId, connector);
+    }
+    return [...active.values()];
+  }
+
+  /**
+   * When the next data connector starts or ends.
+   * @param {Date} [now]
+   * @returns {Date|null}
+   */
+  getNextDataConnectorChange(now = new Date()) {
+    const times = (this.schedule?.dataConnectors || [])
+      .flatMap(({ fromdt, todt }) => [fromdt, todt])
+      .map(time => new Date(time || NaN).getTime())
+      .filter(time => time > now.getTime());
+    return times.length > 0 ? new Date(Math.min(...times)) : null;
   }
 
   /**

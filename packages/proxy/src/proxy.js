@@ -27,6 +27,7 @@ import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js
 import { getHardwareConfig } from './hardware.js';
 import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
+import { registerConnectorRelay } from './connector-relay.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 
 // Settings the player page may save. Everything else in config.json belongs to
@@ -532,6 +533,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     }
   });
 
+  // ─── Data Connectors ─────────────────────────────────────────────
+  /** Content of a stored file, if this server got it from the CMS */
+  function readCmsFile(storeKey) {
+    const file = store?.getMetadata(storeKey)?.fromCms ? store.getPath(storeKey) : null;
+    return file ? fs.readFileSync(file, 'utf8') : null;
+  }
+  registerConnectorRelay(app, (name) => readCmsFile(`${STORE_PREFIX}/dependencies/${name}`), logServer);
+
   // ─── Auth Token ──────────────────────────────────────────────────
   // Store JWT token server-side so cache-through can inject it into CMS
   // requests without passing tokens through URLs.
@@ -788,7 +797,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (store && (isWhole || chunkIndex !== undefined)) {
         // Read chunk metadata from custom headers (set by DownloadTask)
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
-        const meta = { contentType, md5: req.headers['x-store-md5'] || null };
+        const meta = {
+          contentType, md5: req.headers['x-store-md5'] || null, fromCms: httpOrigin(fullUrl) === httpOrigin(cmsUrl),
+        };
 
         if (chunkIndex !== undefined) {
           meta.chunked = true;

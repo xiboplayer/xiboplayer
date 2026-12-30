@@ -172,3 +172,4 @@ export const cacheManager: CacheManager;
 
 export function isUrlExpired(url: string): boolean;
 export function cacheWidgetHtml(...args: any[]): any;
+export function md5Hex(content: ArrayBuffer): string;
