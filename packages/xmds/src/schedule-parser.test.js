@@ -181,21 +181,28 @@ describe('parseScheduleResponse', () => {
     expect(result.commands[1].code).toBe('reboot');
   });
 
-  it('should parse dataConnectors with connector child elements', () => {
+  it('reads data connectors as the CMS sends them', () => {
     const xml = `<schedule>
       <dataConnectors>
-        <connector id="dc1" dataSetId="42" dataParams="limit=10" js="render.js"
-                   url="http://cms.example.com/data" updateInterval="60"/>
+        <connector fromdt="2026-05-04 09:00:00" todt="2026-05-04 17:00:00" scheduleid="12" priority="3"
+                   duration="0" isGeoAware="1" geoLocation="{}" dataSetId="42"
+                   dataParams="room%3DMain%2520hall%26limit%3D10" js="dataSet_42.js">
+          <criteria metric="weather_condition" condition="eq" type="weather">rain</criteria>
+        </connector>
       </dataConnectors>
     </schedule>`;
-    const result = parseScheduleResponse(xml);
-    expect(result.dataConnectors).toHaveLength(1);
-    expect(result.dataConnectors[0].id).toBe('dc1');
-    expect(result.dataConnectors[0].dataSetId).toBe('42');
-    expect(result.dataConnectors[0].dataParams).toBe('limit=10');
-    expect(result.dataConnectors[0].js).toBe('render.js');
-    expect(result.dataConnectors[0].url).toBe('http://cms.example.com/data');
-    expect(result.dataConnectors[0].updateInterval).toBe(60);
+    expect(parseScheduleResponse(xml).dataConnectors).toEqual([{
+      fromdt: '2026-05-04 09:00:00',
+      todt: '2026-05-04 17:00:00',
+      scheduleid: '12',
+      priority: 3,
+      isGeoAware: true,
+      geoLocation: '{}',
+      criteria: [{ metric: 'weather_condition', condition: 'eq', type: 'weather', value: 'rain' }],
+      dataSetId: '42',
+      dataParams: 'room%3DMain%2520hall%26limit%3D10',
+      js: 'dataSet_42.js',
+    }]);
   });
 
   it('should return empty dataConnectors when no dataConnectors element', () => {

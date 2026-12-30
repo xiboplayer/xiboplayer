@@ -15,6 +15,7 @@ export interface StatEntry {
   mediaId?: number;
   widgetId?: string | number | null;
   tag?: string;
+  engagements?: Array<{ tag: string; duration: number; count: number }>;
 }
 
 export class StatsCollector {
@@ -22,6 +23,7 @@ export class StatsCollector {
   db: IDBDatabase | null;
   maxEntries: number;
   init(): Promise<void>;
+  setLocationProvider(provider: (() => { latitude: number; longitude: number } | null) | null): void;
   startLayout(layoutId: number, scheduleId: number, options?: { enableStat?: boolean }): Promise<void>;
   endLayout(layoutId: number, scheduleId: number): Promise<void>;
   startWidget(mediaId: number, layoutId: number, scheduleId: number, widgetId?: string | number, options?: { enableStat?: boolean }): Promise<void>;

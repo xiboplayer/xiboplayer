@@ -396,6 +396,21 @@ describe('StatsCollector', () => {
 });
 
 describe('formatStats', () => {
+  it('keeps every value inside its attribute', () => {
+    const nasty = '"><stat a="';
+    const xml = formatStats([{
+      type: nasty, start: new Date(0), end: new Date(0), scheduleId: nasty, layoutId: nasty, widgetId: nasty,
+      tag: nasty, count: nasty, duration: nasty, engagements: [{ tag: nasty, duration: nasty, count: nasty }],
+    }, {
+      type: 'event', start: new Date(0), end: new Date(0), scheduleId: 1, layoutId: 2, widgetId: nasty, tag: nasty, count: 1, duration: 0,
+    }]);
+    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    expect(doc.querySelector('parsererror')).toBeNull();
+    expect(doc.querySelectorAll('stat')).toHaveLength(2);
+    expect(doc.querySelector('stat').getAttribute('duration')).toBe(nasty);
+    expect(doc.querySelector('engagement').getAttribute('count')).toBe(nasty);
+  });
+
   it('should format empty stats', () => {
     const xml = formatStats([]);
     expect(xml).toBe('<stats></stats>');
@@ -791,5 +806,72 @@ describe('StatsCollector storage limits', () => {
 
     await c.clearAllStats();
     c.db.close();
+  });
+});
+
+describe('Location on proof of play', () => {
+  let collector;
+  let location;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-05-04T10:00:00Z'));
+    collector = new StatsCollector();
+    await collector.init();
+    await collector.clearAllStats();
+    location = { latitude: 41.3874, longitude: 2.1686 };
+    collector.setLocationProvider(() => location);
+  });
+
+  afterEach(async () => {
+    await collector.clearAllStats();
+    collector.db.close();
+    vi.useRealTimers();
+  });
+
+  async function playLayout(seconds) {
+    await collector.startLayout(7, 3);
+    vi.setSystemTime(Date.now() + seconds * 1000);
+    await collector.endLayout(7, 3);
+  }
+
+  const engagements = (xml) => [...new DOMParser().parseFromString(xml, 'text/xml')
+    .querySelectorAll('stats > stat > engagements > engagement')]
+    .map(e => [e.getAttribute('tag'), e.getAttribute('duration'), e.getAttribute('count')]);
+
+  it('adds the position to layouts and widgets', async () => {
+    await playLayout(10);
+    await collector.startWidget(5, 7, 3, 55);
+    await collector.endWidget(5, 7, 3, 55);
+    const xml = formatStats(await collector.getStatsForSubmission());
+    expect(engagements(xml)).toEqual([
+      ['LOCATION:41.3874,2.1686', '10', '1'],
+      ['LOCATION:41.3874,2.1686', '0', '1'],
+    ]);
+  });
+
+  it('sends none while the position is unknown, or not wanted', async () => {
+    location = null;
+    await playLayout(10);
+    location = { latitude: '0', longitude: '0' };
+    await playLayout(10);
+    collector.setLocationProvider(null);
+    await playLayout(10);
+    const xml = formatStats(await collector.getStatsForSubmission());
+    expect(xml.match(/<stat /g)).toHaveLength(3);
+    expect(xml).not.toContain('engagement');
+  });
+
+  it('keeps one engagement per position when statistics are aggregated', async () => {
+    await playLayout(10);
+    await playLayout(20);
+    location = { latitude: 40.4168, longitude: -3.7038 };
+    await playLayout(5);
+    const stats = await collector.getAggregatedStatsForSubmission();
+    expect(stats).toHaveLength(1);
+    expect(engagements(formatStats(stats))).toEqual([
+      ['LOCATION:41.3874,2.1686', '30', '2'],
+      ['LOCATION:40.4168,-3.7038', '5', '1'],
+    ]);
   });
 });

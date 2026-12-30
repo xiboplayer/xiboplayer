@@ -68,6 +68,7 @@ export class DisplaySettings extends EventEmitter {
       // Stats
       statsEnabled: false,
       aggregationLevel: 'Individual', // or 'Aggregate'
+      recordGeoLocation: false, // add the position to each proof of play
 
       // Logging
       logLevel: 'error', // 'error', 'audit', 'info', 'debug'
@@ -77,14 +78,22 @@ export class DisplaySettings extends EventEmitter {
       xmrWebSocketAddress: null,
       xmrCmsKey: null,
 
+      // Tell the CMS about every layout change, not only at each collection
+      notifyCurrentLayout: true,
+
       // Features
       preventSleep: true,
+      enableMouse: null, // null = the profile does not have the setting
       embeddedServerPort: 9696,
       screenshotInterval: 120, // seconds
+      screenshotSize: 0, // pixels of the largest side, 0 = size of the screen
 
       // Download windows
       downloadStartWindow: null,
       downloadEndWindow: null,
+
+      // Files downloaded at the same time, null = the CMS does not say
+      maxConcurrentDownloads: null,
 
       // License
       licenceCode: null,
@@ -124,6 +133,7 @@ export class DisplaySettings extends EventEmitter {
     // Stats
     this.settings.statsEnabled = this.parseBoolean(settings.statsEnabled || settings.StatsEnabled);
     this.settings.aggregationLevel = settings.aggregationLevel || settings.AggregationLevel || this.settings.aggregationLevel;
+    this.settings.recordGeoLocation = this.parseBoolean(settings.isRecordGeoLocationOnProofOfPlay ?? settings.IsRecordGeoLocationOnProofOfPlay);
 
     // Logging
     this.settings.logLevel = settings.logLevel || settings.LogLevel || this.settings.logLevel;
@@ -133,14 +143,19 @@ export class DisplaySettings extends EventEmitter {
     this.settings.xmrWebSocketAddress = settings.xmrWebSocketAddress || settings.XmrWebSocketAddress || this.settings.xmrWebSocketAddress;
     this.settings.xmrCmsKey = settings.xmrCmsKey || settings.XmrCmsKey || this.settings.xmrCmsKey;
 
+    this.settings.notifyCurrentLayout = this.parseBoolean(settings.sendCurrentLayoutAsStatusUpdate ?? settings.SendCurrentLayoutAsStatusUpdate, true);
+
     // Features
     this.settings.preventSleep = this.parseBoolean(settings.preventSleep || settings.PreventSleep, true);
+    this.settings.enableMouse = this.parseBoolean(settings.enableMouse ?? settings.EnableMouse, null);
     this.settings.embeddedServerPort = parseInt(settings.embeddedServerPort || settings.EmbeddedServerPort || this.settings.embeddedServerPort);
     this.settings.screenshotInterval = this.parseScreenshotInterval(settings);
+    this.settings.screenshotSize = this.parseScreenshotSize(settings.screenShotSize ?? settings.ScreenShotSize);
 
     // Download windows
     this.settings.downloadStartWindow = settings.downloadStartWindow || settings.DownloadStartWindow || this.settings.downloadStartWindow;
     this.settings.downloadEndWindow = settings.downloadEndWindow || settings.DownloadEndWindow || this.settings.downloadEndWindow;
+    this.settings.maxConcurrentDownloads = this.parseMaxDownloads(settings.maxConcurrentDownloads ?? settings.MaxConcurrentDownloads);
 
     // License
     this.settings.licenceCode = settings.licenceCode || settings.LicenceCode || this.settings.licenceCode;
@@ -204,6 +219,27 @@ export class DisplaySettings extends EventEmitter {
 
     const seconds = parseInt(settings.screenshotInterval || settings.ScreenshotInterval || this.settings.screenshotInterval, 10);
     return Number.isNaN(seconds) ? 0 : seconds;
+  }
+
+  /**
+   * Parse the screenshot size. The webOS, Tizen and ChromeOS profiles send the
+   * number of an option (1 to 3) instead of pixels: those mean nothing here.
+   * @param {*} value - Raw value from CMS
+   * @returns {number} Pixels of the largest side (0 = size of the screen)
+   */
+  parseScreenshotSize(value) {
+    const pixels = this.parseInteger(value);
+    return pixels > 3 ? pixels : 0;
+  }
+
+  /**
+   * Parse the number of files to download at the same time.
+   * @param {*} value - Raw value from CMS
+   * @returns {number|null} At least 1, or null if the CMS does not set it
+   */
+  parseMaxDownloads(value) {
+    const files = this.parseInteger(value, null);
+    return files === null ? null : Math.max(1, files);
   }
 
   /**

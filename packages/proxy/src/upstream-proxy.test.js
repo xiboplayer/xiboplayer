@@ -90,6 +90,16 @@ describe('with an upstream proxy in config.json', () => {
     }
   });
 
+  it('requests of data connectors go through it too', async () => {
+    await start();
+    const url = 'http://api.example.com/stock';
+    answer = (req, res) => res.end(req.url === url ? '{"free":3}' : `const api = '${url}';`);
+    await ask('/player/api/v2/dependencies/dataSet_5.js');
+    const { text } = await post('/data-connector/request', JSON.stringify({ script: 'dataSet_5.js', url }));
+    expect(JSON.parse(text)).toEqual({ status: 200, body: '{"free":3}' });
+    expect(seen.at(-1)).toEqual({ method: 'GET', url, login: TOKEN });
+  });
+
   it('an HTTPS address is reached through a tunnel', async () => {
     await start({ cmsUrl: 'https://cms.example.com' });
     expect((await ask('/player/api/v2/health')).status).toBe(502);

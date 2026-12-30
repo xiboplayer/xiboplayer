@@ -20,13 +20,17 @@ import cors from 'cors';
 
 const execPromise = promisify(exec);
 import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
+import { isNamedCmsFile } from './cms-files.js';
+import { readNewCmsAddress } from './cms-transfer.js';
 import { ContentStore } from './content-store.js';
 import { openStream, readText, rewritePlaylist, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
-import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readCommands, readStart } from './commands.js';
+import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readCommands, readLayoutCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
+import { registerConnectorRelay } from './connector-relay.js';
+import { registerHtmlPackages } from './html-package.js';
 import { FORWARDED_HEADER, requireLocalPlayer } from './local-access.js';
 import { createOutgoing } from './upstream-proxy.js';
 import { fetchXmdsFile, parseGetFileHeader } from './xmds-file.js';
@@ -315,6 +319,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // Update in-memory config — merge the accepted fields (takes effect on next page load injection)
     currentPwaConfig = { ...(currentPwaConfig || {}), ...updates };
 
+    if (cmsUrl) newCmsAddress = '';
+
     // Reinitialize ContentStore if CMS URL changed (new CMS-namespaced directory)
     if (dataDir && cmsUrl) {
       const newCmsId = computeCmsId(cmsUrl);
@@ -403,7 +409,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (!origin) return res.status(400).json({ error: 'Invalid cms parameter' });
       // Not known yet when only the browser remembers the CMS (webOS)
       const configured = currentPwaConfig?.cmsUrl;
-      if (configured && origin !== httpOrigin(configured)) {
+      const isConfigured = Boolean(configured) && origin === httpOrigin(configured);
+      if (configured && !isConfigured && origin !== httpOrigin(newCmsAddress)) {
         logProxy.warn(`Refused XMDS call to ${origin}: not the configured CMS`);
         return res.status(403).json({ error: 'Not the configured CMS' });
       }
@@ -433,7 +440,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (contentType) res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
       const responseText = await response.text();
-      if (configured) rememberCommands(responseText);
+      if (isConfigured) rememberRegistration(responseText);
       res.status(response.status).send(responseText);
       logProxy.info(`${response.status} (${responseText.length} bytes)`);
     } catch (error) {
@@ -483,17 +490,28 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
 
   // ─── Commands of the CMS ─────────────────────────────────────────
   // The page names a command by its text. Only those in the last registration
-  // answer of the CMS are run or sent, exactly as the CMS wrote them.
+  // answer of the CMS, or in a layout that this server got from it, are run or
+  // sent, exactly as the CMS wrote them.
   let cmsCommands = new Set();
-  function rememberCommands(answer) {
+  // The CMS that the configured one sends its players to: /xmds-proxy lets the
+  // player register there before it moves.
+  let newCmsAddress = '';
+  function rememberRegistration(answer) {
     cmsCommands = readCommands(answer) ?? cmsCommands;
+    newCmsAddress = readNewCmsAddress(answer) ?? newCmsAddress;
+  }
+
+  function readCommandsOfLayout(layoutId) {
+    const xlf = /^\d+$/.test(layoutId) && readCmsFile(`${STORE_PREFIX}/layouts/${layoutId}`);
+    return xlf ? readLayoutCommands(xlf) : [];
   }
 
   /** @returns {string|undefined} the CMS's own text of the command, undefined if it sent no such command */
-  function findCmsCommand(commandString) {
+  function findCmsCommand({ commandString, layoutId } = {}) {
     if (typeof commandString !== 'string') return undefined;
     const asked = normalizeCommand(commandString);
-    return [...cmsCommands].find((command) => command === asked);
+    const isAsked = (command) => command === asked;
+    return [...cmsCommands].find(isAsked) ?? [...readCommandsOfLayout(layoutId)].find(isAsked);
   }
 
   // ─── Shell Command Execution (#202) ─────────────────────────────
@@ -505,7 +523,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       logServer.warn('Shell command rejected (allowShellCommands: false)');
       return res.json({ success: false, reason: 'Shell commands disabled' });
     }
-    const command = findCmsCommand(req.body?.commandString);
+    const command = findCmsCommand(req.body);
     if (command === undefined) {
       logServer.warn('Shell command refused: not one the CMS has sent');
       return res.status(403).json({ success: false, reason: 'Not a command from the CMS' });
@@ -529,7 +547,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // CMS commands of the form "http|address|type|options" go to devices, mostly
   // on the local network, that a page cannot reach because of CORS.
   app.post('/http-command', async (req, res) => {
-    const command = findCmsCommand(req.body?.commandString);
+    const command = findCmsCommand(req.body);
     if (!command?.startsWith('http|')) {
       logServer.warn('HTTP command refused: not one the CMS has sent');
       return res.status(403).json({ error: 'Not a command from the CMS' });
@@ -555,6 +573,14 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       res.status(timedOut ? 504 : 502).json({ error: `The device did not answer (${reason})` });
     }
   });
+
+  // ─── Data Connectors ─────────────────────────────────────────────
+  /** Content of a stored file, if this server got it from the CMS */
+  function readCmsFile(storeKey) {
+    const file = store?.getMetadata(storeKey)?.fromCms ? store.getPath(storeKey) : null;
+    return file ? fs.readFileSync(file, 'utf8') : null;
+  }
+  registerConnectorRelay(app, (name) => readCmsFile(`${STORE_PREFIX}/dependencies/${name}`), outgoing.fetch, logServer);
 
   // ─── Auth Token ──────────────────────────────────────────────────
   // Store JWT token server-side so cache-through can inject it into CMS
@@ -861,7 +887,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       if (store && (isWhole || chunkIndex !== undefined)) {
         // Read chunk metadata from custom headers (set by DownloadTask)
         const contentType = response.headers.get('content-type') || 'application/octet-stream';
-        const meta = { contentType, md5: wantedMd5 || null };
+        const meta = {
+          contentType, md5: wantedMd5 || null, fromCms: isNamedCmsFile(storeKey, { cmsUrl, directUrl, soapFile }),
+        };
 
         if (chunkIndex !== undefined) {
           meta.chunked = true;
@@ -1078,6 +1106,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     headFromStore(req, res, `${STORE_PREFIX}/media/file/${storedAs}`, 'application/octet-stream');
   });
 
+  registerHtmlPackages(app, { getStore: () => store, storeKey: (storedAs) => `${STORE_PREFIX}/media/file/${storedAs}`, startFileAnswer, log: logStore });
+
   // Media by numeric ID (legacy): {PLAYER_API}/media/:id
   app.get(`${PLAYER_API}/media/:id`, (req, res) => {
     const key = `${STORE_PREFIX}/media/${req.params.id}`;
@@ -1253,7 +1283,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       res.status(response.status);
       if (req.method === 'POST' && req.path === `${PLAYER_API}/displays`) {
         const text = await response.text();
-        rememberCommands(text);
+        rememberRegistration(text);
         return res.send(text);
       }
       if (response.body) {
@@ -1334,8 +1364,8 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // The player stores layouts again after reading them: same content, same version
     const body = Buffer.from(req.body); // XML arrives as text
     const current = store.getPath(key);
-    const md5 = current && fs.readFileSync(current).equals(body) ? store.getMetadata(key)?.md5 : null;
-    store.put(key, body, { contentType, size: body.length, md5 });
+    const known = current && fs.readFileSync(current).equals(body) ? store.getMetadata(key) : null;
+    store.put(key, body, { contentType, size: body.length, md5: known?.md5, fromCms: known?.fromCms });
     logStore.info(`PUT: ${key} (${body.length} bytes)`);
     res.json({ ok: true });
   });

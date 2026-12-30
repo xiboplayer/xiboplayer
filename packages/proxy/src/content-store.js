@@ -262,7 +262,8 @@ export class ContentStore {
    * Store a whole file atomically (write .tmp, rename).
    * @param {string} key
    * @param {Buffer} buffer
-   * @param {object} metadata — { contentType, size, md5 }
+   * @param {object} metadata — { contentType, size, md5, fromCms }. fromCms: this server
+   *   got the content from the CMS itself, so no page can have made it up.
    */
   put(key, buffer, metadata) {
     const fp = this._filePath(key);
@@ -277,6 +278,7 @@ export class ContentStore {
       size: buffer.byteLength,
       contentType: metadata.contentType || 'application/octet-stream',
       md5: metadata.md5 || null,
+      fromCms: metadata.fromCms === true,
       createdAt: Date.now(),
     };
     this._prepareMeta(metaPath, meta)();
@@ -399,6 +401,7 @@ export class ContentStore {
             size: metadata.size || 0,
             contentType: metadata.contentType || 'application/octet-stream',
             md5: metadata.md5 || null,
+            fromCms: metadata.fromCms === true,
             createdAt: Date.now(),
           });
         }

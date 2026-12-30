@@ -61,6 +61,20 @@ export function readCommands(text) {
 }
 
 /**
+ * The commands written in the shell command widgets of a layout, one per
+ * platform and URL encoded by PHP, which writes a space as "+".
+ * @param {string} xlf
+ * @returns {Set<string>}
+ */
+export function readLayoutCommands(xlf) {
+  const options = xlf.matchAll(/<((?:global|android|linux|tizen|webos|windows|chromeos)Command)>([^<]*)<\/\1>/g);
+  const found = [...options].map(([, , text]) => {
+    try { return decodeURIComponent(unescapeXml(text).replace(/\+/g, ' ')); } catch { return ''; }
+  });
+  return new Set(found.map(normalizeCommand).filter(Boolean));
+}
+
+/**
  * Read an HTTP command: http|<url>|<content type>|{"method":…,"headers":"<JSON>","body":…}
  * Throws if it cannot be read.
  * @returns {{ url: URL, method: string, headers: Headers, body: string|undefined }}

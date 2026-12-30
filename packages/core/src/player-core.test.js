@@ -1387,6 +1387,13 @@ describe('PlayerCore', () => {
           expect(JSON.parse(options.body)).toEqual({ commandString: commands.X.commandString });
         });
 
+        it('should name the layout that holds the command', async () => {
+          commands.X.layoutId = 43;
+          await relay(200, { status: 204 });
+          expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({ commandString: commands.X.commandString, layoutId: 43 });
+          delete commands.X.layoutId;
+        });
+
         it('should fail when the device refuses it', async () => {
           expect(await relay(200, { status: 500 })).toEqual({ code: 'X', success: false, status: 500 });
         });
@@ -1442,6 +1449,15 @@ describe('PlayerCore', () => {
         code: 'reboot',
         commandString: 'shell|reboot'
       });
+    });
+
+    it('should say which layout a native command comes from', async () => {
+      const spy = createSpy();
+      core.on('execute-native-command', spy);
+
+      await core.executeCommand('reboot', { reboot: { commandString: 'shell|reboot', layoutId: 7 } });
+
+      expect(spy).toHaveBeenCalledWith({ code: 'reboot', commandString: 'shell|reboot', layoutId: 7 });
     });
 
     it('should use value property as fallback when commandString is absent', async () => {
@@ -1523,6 +1539,48 @@ describe('PlayerCore', () => {
       core.triggerWebhook('webhook-cmd');
 
       expect(spy).toHaveBeenCalledWith({ code: 'restart', commandString: 'systemctl restart player' });
+    });
+  });
+
+  describe('data connectors', () => {
+    const connector = { dataSetId: '3', js: 'dataSet_3.js', dataParams: '' };
+    let run;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      run = vi.fn(() => ({ stop: vi.fn() }));
+      core.dataConnectorManager.setRunner(run);
+    });
+
+    afterEach(() => {
+      core.cleanup();
+      vi.useRealTimers();
+    });
+
+    it('run with the cached schedule when the CMS cannot be reached', () => {
+      mockSchedule.getDataConnectors.mockReturnValue([connector]);
+      core.collectOffline();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0][0]).toEqual(connector);
+    });
+
+    it('start on time, without waiting for a collection', () => {
+      mockSchedule.getNextDataConnectorChange = vi.fn()
+        .mockReturnValueOnce(new Date(Date.now() + 60000)).mockReturnValue(null);
+      core.checkSchedule();
+      expect(run).not.toHaveBeenCalled();
+      mockSchedule.getDataConnectors.mockReturnValue([connector]);
+      vi.advanceTimersByTime(61000);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('can set schedule criteria', () => {
+      mockSchedule.setCriteriaValues = vi.fn();
+      mockSchedule.getDataConnectors.mockReturnValue([connector]);
+      core.checkSchedule();
+      run.mock.calls[0][1].setCriteria('queue', '5', 60);
+      vi.advanceTimersByTime(1000);
+      expect(mockSchedule.setCriteriaValues).toHaveBeenCalledWith([{ metric: 'queue', value: '5', ttl: 60 }]);
     });
   });
 
@@ -3287,4 +3345,3 @@ describe('PlayerCore', () => {
     });
   });
 });
-

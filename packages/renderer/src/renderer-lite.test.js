@@ -1309,6 +1309,37 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('HTML packages', () => {
+    const open = async (options) => {
+      const region = '<region id="r1" width="1920" height="1080" top="0" left="0">'
+        + `<media id="m1" type="htmlpackage" render="native" duration="60" fileId="12"><options>${options}</options></media></region>`;
+      await renderer.preloadLayout(`<layout width="1920" height="1080">${region}</layout>`, 43);
+      return container.querySelector('#preload_region_43_r1 iframe');
+    };
+    const base = `${window.location.origin}/html-package/12.htz/`;
+
+    it.each([
+      ['the nominated file', '<nominatedFile>app/start.html</nominatedFile>', 'app/start.html'],
+      ['index.html if none is nominated', '', 'index.html'],
+      ['index.html if the option is empty', '<nominatedFile></nominatedFile>', 'index.html'],
+      ['a file given with a slash', '<nominatedFile>/start.html</nominatedFile>', 'start.html'],
+      ['a file with parameters', '<nominatedFile>a b.html?x=1#two</nominatedFile>', 'a%20b.html?x=1#two'],
+    ])('opens %s', async (_name, option, expected) => {
+      const iframe = await open(`<uri>12.htz</uri>${option}`);
+      expect(iframe.src).toBe(base + expected);
+      expect(iframe.className).toBe('renderer-lite-widget');
+    });
+
+    it.each(['../../config', '//evil.example/x.html', 'https://evil.example/', 'javascript:alert(1)', '..%2f..%2fconfig/../../../player/'])('stays in the package with %s', async (nominated) => {
+      const iframe = await open(`<uri>12.htz</uri><nominatedFile>${nominated}</nominatedFile>`);
+      expect(iframe.src.startsWith(base)).toBe(true);
+    });
+
+    it('shows no page if the widget has no package', async () => {
+      expect(await open('')).toBeNull();
+    });
+  });
+
   describe('Rescale after resize', () => {
     // jsdom has no layout engine: stub the sizes the renderer reads
     const setSize = (el, width, height) => {
@@ -2815,6 +2846,56 @@ describe('RendererLite', () => {
       `;
       const layout = renderer.parseXlf(xlf);
       expect(layout.regions[0].widgets[0].commands).toEqual([]);
+    });
+  });
+
+  describe('Shell command widgets', () => {
+    const media = (id, options) =>
+      `<media id="${id}" type="shellcommand" render="native" duration="10"><options>${options}</options></media>`;
+    const stored = '<commandType>storedCommand</commandType><commandCode>lights</commandCode>';
+    const own = '<commandType>createCommand</commandType><useGlobalCommand>1</useGlobalCommand><globalCommand>shell%7Cecho+hi</globalCommand>';
+    const layout = (widgets) => `<layout width="1920" height="1080"><region id="r1" width="1920" height="1080" top="0" left="0">${widgets}</region></layout>`;
+    let run;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      run = [];
+      renderer.on('widgetCommand', (command) => run.push(command));
+    });
+    afterEach(() => { renderer.cleanup(); vi.useRealTimers(); });
+
+    it('runs the command when the widget has its turn', async () => {
+      await renderer.renderLayout(layout(media('m1', stored) + media('m2', own)), 43);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(run).toEqual([{ commandCode: 'lights', commandString: '', widgetId: 'm1', regionId: 'r1', layoutId: 43 }]);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(run[1]).toEqual({ commandCode: 'widget-m2', commandString: 'shell|echo hi', widgetId: 'm2', regionId: 'r1', layoutId: 43 });
+      expect(run).toHaveLength(2);
+    });
+
+    it('shows nothing', async () => {
+      await renderer.renderLayout(layout(media('m1', stored)), 43);
+      await vi.advanceTimersByTimeAsync(100);
+      const element = container.querySelector('.renderer-lite-widget');
+      expect(element.childNodes).toHaveLength(0);
+      expect(run).toHaveLength(1);
+    });
+
+    it('does not run a command before its layout is shown', async () => {
+      await renderer.preloadLayout(layout(media('m1', stored)), 43);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(run).toEqual([]);
+    });
+
+    it('runs the command of an overlay, as part of that layout', async () => {
+      await renderer.renderOverlay(layout(media('m1', own)), 90, 1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(run).toEqual([{ commandCode: 'widget-m1', commandString: 'shell|echo hi', widgetId: 'm1', regionId: 'r1', layoutId: 90 }]);
+    });
+
+    it('keeps going without a command', async () => {
+      await renderer.renderLayout(layout(media('m1', '')), 43);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(run).toEqual([]);
     });
   });
 

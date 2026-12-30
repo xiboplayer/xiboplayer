@@ -1,252 +1,187 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
 /**
- * DataConnectorManager - Manages real-time data connectors from CMS
+ * DataConnectorManager - Real-time data for widgets
  *
- * Data connectors allow widgets to receive real-time data from CMS-configured
- * data sources. The CMS sends data connector configuration via the schedule XML,
- * and this manager periodically polls the data source URLs, stores the data,
- * and emits events so the IC /realtime route can serve it to widgets.
+ * A data connector is a script written in the CMS for a data set. While its
+ * event is scheduled, the player runs the script, which gets data from
+ * anywhere and hands it over under a key, normally the id of the data set.
+ * Widgets read it from the /realtime route of interactive control, and are
+ * told when it changes.
+ *
+ * This class decides which connectors run and keeps their data. The platform
+ * layer runs the scripts (see setRunner).
  *
  * Usage:
  *   const manager = new DataConnectorManager();
- *   manager.setConnectors(schedule.dataConnectors);
- *   manager.startPolling();
- *
- *   // Get data for a widget
- *   const data = manager.getData('weather_data');
- *
- *   // Listen for updates
- *   manager.on('data-updated', (dataKey, data) => { ... });
+ *   manager.setRunner((connector, host) => startScript(connector, host)); // returns { stop() }
+ *   manager.setConnectors(schedule.getDataConnectors());
+ *   manager.on('data-changed', (dataKey) => { ... });
+ *   manager.getData('42');
  */
 
-import { EventEmitter, createLogger, fetchWithRetry } from '@xiboplayer/utils';
+import { EventEmitter, createLogger } from '@xiboplayer/utils';
 
 const log = createLogger('DataConnector');
 
-const MAX_BACKOFF_MS = 300000; // 5 minutes
-const CIRCUIT_BREAKER_THRESHOLD = 3;
+const MAX_DATA_LENGTH = 5 * 1024 * 1024; // characters, for one key
+const MAX_KEYS = 100; // for one connector
+const NOTIFY_MS = 1000; // widgets are told about a key at most this often
+const CRITERIA_MS = 1000; // criteria are passed on at most this often
 
 export class DataConnectorManager extends EventEmitter {
   constructor() {
     super();
-
-    // dataKey -> { config, data, timer, lastFetch, failures }
-    this.connectors = new Map();
+    this.connectors = new Map(); // data set → { config, run }
+    this.data = new Map(); // key → { value, dataSetId }
+    this._run = null;
+    this._notifyTimers = new Map(); // key → { timer, again }
+    this._criteria = new Map(); // metric → { metric, value, ttl }
+    this._criteriaTimer = null;
   }
 
   /**
-   * Set active connectors from schedule
-   * Stops any existing polling and reconfigures with new connector list.
-   * @param {Array} connectors - Array of connector config objects from schedule XML
-   *   Each: { id, dataConnectorId, dataKey, url, updateInterval }
+   * @param {(connector: Object, host: Object) => { stop: () => void }} run - Runs the
+   *   script of a connector. The host has setData(key, data), notify(key) and
+   *   setCriteria(metric, value, ttl). setData throws if the data is refused.
+   */
+  setRunner(run) {
+    this._run = run;
+    for (const entry of this.connectors.values()) this._start(entry);
+  }
+
+  /**
+   * Run these connectors, and stop the others.
+   * @param {Array<{dataSetId: string, js: string, dataParams: string}>} connectors
    */
   setConnectors(connectors) {
-    // Stop existing polling before reconfiguring
-    this.stopPolling();
+    const wanted = new Map((connectors || [])
+      .filter(c => c.dataSetId && c.js)
+      .map(c => [String(c.dataSetId), c]));
 
-    // Clear previous connectors
-    this.connectors.clear();
-
-    if (!connectors || connectors.length === 0) {
-      log.debug('No data connectors configured');
-      return;
+    for (const [dataSetId, entry] of this.connectors) {
+      if (wanted.has(dataSetId)) continue;
+      log.info(`Data connector ${dataSetId} ended`);
+      this._stop(entry);
+      this.connectors.delete(dataSetId);
+      this._dropData(dataSetId);
     }
 
-    for (const connector of connectors) {
-      if (!connector.dataKey || !connector.url) {
-        log.warn('Skipping data connector with missing dataKey or url:', connector);
-        continue;
-      }
-
-      this.connectors.set(connector.dataKey, {
-        config: connector,
-        data: null,
-        timer: null,
-        lastFetch: null,
-        failures: 0
-      });
-
-      log.info(`Registered data connector: ${connector.dataKey} (interval: ${connector.updateInterval}s)`);
-    }
-
-    log.info(`${this.connectors.size} data connector(s) configured`);
-  }
-
-  /**
-   * Start polling for all active connectors
-   * Performs an initial fetch immediately, then sets up periodic polling.
-   */
-  startPolling() {
-    for (const [dataKey, entry] of this.connectors.entries()) {
-      const { config } = entry;
-      const intervalMs = (config.updateInterval || 300) * 1000;
-
-      // Fetch immediately on start
-      this.fetchData(entry).catch(err => {
-        log.error(`Initial fetch failed for ${dataKey}:`, err);
-      });
-
-      // Set up periodic polling
-      entry.timer = setInterval(() => {
-        this.fetchData(entry).catch(err => {
-          log.error(`Polling fetch failed for ${dataKey}:`, err);
-        });
-      }, intervalMs);
-
-      log.debug(`Started polling for ${dataKey} every ${config.updateInterval}s`);
+    for (const [dataSetId, config] of wanted) {
+      const entry = this.connectors.get(dataSetId);
+      if (entry?.config.js === config.js && entry.config.dataParams === config.dataParams) continue;
+      if (entry) this._stop(entry);
+      const next = { config, run: null };
+      this.connectors.set(dataSetId, next);
+      this._start(next);
     }
   }
 
-  /**
-   * Stop all polling timers
-   */
-  stopPolling() {
-    for (const [dataKey, entry] of this.connectors.entries()) {
-      if (entry.timer) {
-        clearInterval(entry.timer);
-        entry.timer = null;
-        log.debug(`Stopped polling for ${dataKey}`);
-      }
+  /** The script of a connector was downloaded, for the first time or again */
+  scriptChanged(js) {
+    for (const entry of this.connectors.values()) {
+      if (entry.config.js === js) this._restart(entry);
     }
   }
 
+  /** Start all the scripts again. Their data stays until they replace it. */
+  refreshAll() {
+    for (const entry of this.connectors.values()) this._restart(entry);
+  }
+
   /**
-   * Get current data for a dataKey
-   * @param {string} dataKey - The data key to look up
-   * @returns {Object|null} The stored data, or null if not available
+   * @param {string} dataKey
+   * @returns {string|null} The data as text, or null if there is none
    */
   getData(dataKey) {
-    const entry = this.connectors.get(dataKey);
-    if (!entry) {
-      log.debug(`No data connector found for key: ${dataKey}`);
-      return null;
-    }
-    return entry.data;
+    return this.data.get(String(dataKey))?.value ?? null;
   }
 
-  /**
-   * Get all data keys that have data available
-   * @returns {string[]} Array of data keys with data
-   */
+  /** @returns {string[]} Keys that have data */
   getAvailableKeys() {
-    const keys = [];
-    for (const [dataKey, entry] of this.connectors.entries()) {
-      if (entry.data !== null) {
-        keys.push(dataKey);
-      }
-    }
-    return keys;
+    return [...this.data.keys()];
   }
 
-  /**
-   * Internal: fetch data from CMS data source
-   * @param {Object} entry - Connector entry from this.connectors
-   */
-  async fetchData(entry) {
-    const { config } = entry;
-    const { dataKey, url } = config;
-
-    log.debug(`Fetching data for ${dataKey}: ${url}`);
-
-    try {
-      const response = await fetchWithRetry(url, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json'
-        }
-      }, { maxRetries: 2, baseDelayMs: 2000 });
-
-      if (!response.ok) {
-        log.warn(`Data connector ${dataKey} returned ${response.status}: ${response.statusText}`);
-        return;
-      }
-
-      const contentType = response.headers.get('Content-Type') || '';
-      let data;
-
-      if (contentType.includes('application/json')) {
-        data = await response.json();
-      } else {
-        // Store as raw text if not JSON
-        data = await response.text();
-      }
-
-      const previousData = entry.data;
-      entry.data = data;
-      entry.lastFetch = Date.now();
-      entry.failures = 0; // Reset on success
-
-      log.debug(`Data updated for ${dataKey} (fetched at ${new Date(entry.lastFetch).toISOString()})`);
-
-      // Restore normal polling interval if it was backed off
-      this._ensureNormalPolling(entry);
-
-      // Emit event for listeners (IC route, platform layer)
-      this.emit('data-updated', dataKey, data);
-
-      // Emit a specific event if data actually changed
-      if (JSON.stringify(previousData) !== JSON.stringify(data)) {
-        this.emit('data-changed', dataKey, data);
-      }
-
-    } catch (error) {
-      entry.failures = (entry.failures || 0) + 1;
-      log.error(`Failed to fetch data for ${dataKey} (${entry.failures}x):`, error);
-      this.emit('fetch-error', dataKey, error);
-
-      // Circuit breaker: slow down polling after repeated failures
-      if (entry.failures >= CIRCUIT_BREAKER_THRESHOLD && entry.timer) {
-        const baseMs = (config.updateInterval || 300) * 1000;
-        const backoffMs = Math.min(baseMs * 2 ** (entry.failures - CIRCUIT_BREAKER_THRESHOLD + 1), MAX_BACKOFF_MS);
-        clearInterval(entry.timer);
-        entry.timer = setTimeout(() => {
-          this.fetchData(entry).catch(() => {});
-          // Re-arm with backoff interval
-          entry.timer = setInterval(() => {
-            this.fetchData(entry).catch(() => {});
-          }, backoffMs);
-        }, backoffMs);
-        log.warn(`Circuit breaker: ${dataKey} backing off to ${Math.round(backoffMs / 1000)}s`);
-      }
-    }
-  }
-
-  /**
-   * Restore normal polling interval after circuit breaker backoff.
-   * @private
-   */
-  _ensureNormalPolling(entry) {
-    if (entry.failures === 0 && entry.timer) {
-      const baseMs = (entry.config.updateInterval || 300) * 1000;
-      // Clear any backed-off timer and restore the normal interval
-      clearInterval(entry.timer);
-      clearTimeout(entry.timer);
-      entry.timer = setInterval(() => {
-        this.fetchData(entry).catch(() => {});
-      }, baseMs);
-    }
-  }
-
-  /**
-   * Force refresh all connectors — re-fetch immediately and restart polling.
-   * Called by XMR dataUpdate command.
-   */
-  refreshAll() {
-    if (this.connectors.size === 0) return;
-
-    log.info(`Refreshing all ${this.connectors.size} data connector(s)`);
-    this.stopPolling();
-    this.startPolling();
-  }
-
-  /**
-   * Cleanup - stop all polling and remove listeners
-   */
   cleanup() {
-    this.stopPolling();
+    for (const entry of this.connectors.values()) this._stop(entry);
     this.connectors.clear();
+    this.data.clear();
+    for (const { timer } of this._notifyTimers.values()) clearTimeout(timer);
+    this._notifyTimers.clear();
+    clearTimeout(this._criteriaTimer);
+    this._criteriaTimer = null;
+    this._criteria.clear();
     this.removeAllListeners();
-    log.debug('DataConnectorManager cleaned up');
+  }
+
+  _start(entry) {
+    if (!this._run || entry.run) return;
+    const { dataSetId, js } = entry.config;
+    log.info(`Data connector ${dataSetId} started (${js})`);
+    let active = true;
+    const check = () => { if (!active) throw new Error('The data connector was stopped'); };
+    const { stop } = this._run(entry.config, {
+      setData: (key, data) => { check(); this._setData(String(dataSetId), key, data); },
+      notify: (key) => { if (active) this._notify(String(key)); },
+      setCriteria: (metric, value, ttl) => { if (active) this._setCriteria(metric, value, ttl); },
+    });
+    entry.run = { stop: () => { active = false; stop(); } };
+  }
+
+  _stop(entry) {
+    entry.run?.stop();
+    entry.run = null;
+  }
+
+  _restart(entry) {
+    this._stop(entry);
+    this._start(entry);
+  }
+
+  _setData(dataSetId, dataKey, data) {
+    const key = String(dataKey ?? '');
+    if (!key) throw new Error('Data needs a key');
+    const value = typeof data === 'string' ? data : JSON.stringify(data ?? null);
+    if (value.length > MAX_DATA_LENGTH) throw new Error('Data too large');
+    if (this.data.get(key)?.dataSetId !== dataSetId) {
+      const keys = [...this.data.values()].filter(d => d.dataSetId === dataSetId).length;
+      if (keys >= MAX_KEYS) throw new Error('Too many keys');
+    }
+    this.data.set(key, { value, dataSetId });
+  }
+
+  _dropData(dataSetId) {
+    for (const [key, data] of this.data) {
+      if (data.dataSetId !== dataSetId) continue;
+      this.data.delete(key);
+      this._notify(key);
+    }
+  }
+
+  /** Tell the widgets now, or a moment later if they were told just before */
+  _notify(key) {
+    const waiting = this._notifyTimers.get(key);
+    if (waiting) {
+      waiting.again = true;
+      return;
+    }
+    const entry = { again: false };
+    entry.timer = setTimeout(() => {
+      this._notifyTimers.delete(key);
+      if (entry.again) this._notify(key);
+    }, NOTIFY_MS);
+    this._notifyTimers.set(key, entry);
+    this.emit('data-changed', key);
+  }
+
+  _setCriteria(metric, value, ttl) {
+    if (!metric) return;
+    this._criteria.set(metric, { metric, value, ttl });
+    this._criteriaTimer ??= setTimeout(() => {
+      this._criteriaTimer = null;
+      const updates = [...this._criteria.values()];
+      this._criteria.clear();
+      this.emit('criteria', updates);
+    }, CRITERIA_MS);
   }
 }
