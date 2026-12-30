@@ -10,6 +10,8 @@
  * text that somebody uploaded there could be stored as a layout.
  */
 
+import { withoutTrailingSlashes } from '@xiboplayer/utils';
+
 const KINDS = [
   { name: /^player\/api\/v2\/layouts\/(\d+)$/, link: { type: 'L' }, soap: { type: 'layout' } },
   {
@@ -27,7 +29,7 @@ const matches = (wanted, given) => Object.entries(wanted).every(([name, value]) 
 function readLink(directUrl, cmsUrl) {
   if (!URL.canParse(directUrl) || !URL.canParse(cmsUrl)) return null;
   const url = new URL(directUrl);
-  const xmds = new URL(`${cmsUrl.replace(/\/+$/, '')}/xmds.php`);
+  const xmds = new URL(`${withoutTrailingSlashes(cmsUrl)}/xmds.php`);
   if (url.origin !== xmds.origin || url.pathname !== xmds.pathname) return null;
   // The CMS takes the last of two equal names, and reads some other names as
   // equal (" type"): only known names, each of them once

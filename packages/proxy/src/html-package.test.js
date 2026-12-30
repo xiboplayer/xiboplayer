@@ -99,6 +99,7 @@ describe('HTML packages', () => {
     save({ 'index.html': 'top', 'help/index.html': 'help' });
     expect((await get('12.htz/')).text).toBe('top');
     expect((await get('12.htz/help/')).text).toBe('help');
+    expect((await get('12.htz/help//')).text).toBe('help');
   });
 
   it('takes a package that was made from its folder', async () => {

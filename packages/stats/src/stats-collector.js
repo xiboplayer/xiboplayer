@@ -720,8 +720,8 @@ export function formatStats(stats) {
       `type="${escapeXml(stat.type)}"`,
       `fromdt="${escapeXml(fromdt)}"`,
       `todt="${escapeXml(todt)}"`,
-      `scheduleid="${stat.scheduleId}"`,
-      `layoutid="${stat.layoutId}"`,
+      `scheduleid="${escapeXml(String(stat.scheduleId))}"`,
+      `layoutid="${escapeXml(String(stat.layoutId))}"`,
     ];
 
     // Despite its name, the CMS takes mediaid as the widget id, and finds the
@@ -738,12 +738,12 @@ export function formatStats(stats) {
     }
 
     // Add count and duration
-    attrs.push(`count="${stat.count}"`);
-    attrs.push(`duration="${stat.duration}"`);
+    attrs.push(`count="${escapeXml(String(stat.count))}"`);
+    attrs.push(`duration="${escapeXml(String(stat.duration))}"`);
 
     if (stat.engagements?.length) {
       const engagements = stat.engagements.map(e =>
-        `<engagement tag="${escapeXml(e.tag)}" duration="${e.duration}" count="${e.count}" />`);
+        `<engagement tag="${escapeXml(e.tag)}" duration="${escapeXml(String(e.duration))}" count="${escapeXml(String(e.count))}" />`);
       return `  <stat ${attrs.join(' ')}><engagements>${engagements.join('')}</engagements></stat>`;
     }
     return `  <stat ${attrs.join(' ')} />`;
