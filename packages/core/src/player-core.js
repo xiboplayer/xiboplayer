@@ -127,15 +127,16 @@ function hasLocalServer() {
  * Send an HTTP command to its device. CORS keeps a page from reaching most devices,
  * so the local server does it, if there is one: it only sends commands of the CMS.
  * @param {string} commandString - As received from the CMS
+ * @param {number} [layoutId] - The layout that holds it, if it is not a command of the display
  * @returns {Promise<number>} HTTP status given by the device
  */
-async function sendHttpCommand(commandString) {
+async function sendHttpCommand(commandString, layoutId) {
   const { url, options } = parseHttpCommand(commandString);
   if (hasLocalServer()) {
     const relay = await fetch('/http-command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commandString }),
+      body: JSON.stringify({ commandString, layoutId }),
       signal: AbortSignal.timeout(15000), // the server waits 10s for the device
     });
     if (relay.status !== 404) { // 404: a server without this route
@@ -1641,7 +1642,7 @@ export class PlayerCore extends EventEmitter {
     // Only HTTP commands are possible in a browser
     if (commandString.startsWith('http|')) {
       try {
-        const status = await sendHttpCommand(commandString);
+        const status = await sendHttpCommand(commandString, command.layoutId);
         // The validation string is a regular expression for the output: here, the status
         const success = command.validationString
           ? new RegExp(command.validationString).test(String(status))

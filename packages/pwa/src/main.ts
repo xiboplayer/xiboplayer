@@ -1982,10 +1982,13 @@ class PwaPlayer {
       }
     });
 
-    // Widget commands (#202) — execute commands embedded in layout widgets
+    // Widget commands (#202) — execute commands embedded in layout widgets.
+    // Without a commandString it is one of the display's own commands.
     this.renderer.on('widgetCommand', (data: any) => {
       log.info('Widget command:', data.commandCode);
-      const commands = { [data.commandCode]: { commandString: data.commandString } };
+      const commands = data.commandString
+        ? { [data.commandCode]: { commandString: data.commandString, layoutId: data.layoutId } }
+        : undefined;
       this.core.executeCommand(data.commandCode, commands);
     });
 

@@ -2849,6 +2849,56 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('Shell command widgets', () => {
+    const media = (id, options) =>
+      `<media id="${id}" type="shellcommand" render="native" duration="10"><options>${options}</options></media>`;
+    const stored = '<commandType>storedCommand</commandType><commandCode>lights</commandCode>';
+    const own = '<commandType>createCommand</commandType><useGlobalCommand>1</useGlobalCommand><globalCommand>shell%7Cecho+hi</globalCommand>';
+    const layout = (widgets) => `<layout width="1920" height="1080"><region id="r1" width="1920" height="1080" top="0" left="0">${widgets}</region></layout>`;
+    let run;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      run = [];
+      renderer.on('widgetCommand', (command) => run.push(command));
+    });
+    afterEach(() => { renderer.cleanup(); vi.useRealTimers(); });
+
+    it('runs the command when the widget has its turn', async () => {
+      await renderer.renderLayout(layout(media('m1', stored) + media('m2', own)), 43);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(run).toEqual([{ commandCode: 'lights', commandString: '', widgetId: 'm1', regionId: 'r1', layoutId: 43 }]);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(run[1]).toEqual({ commandCode: 'widget-m2', commandString: 'shell|echo hi', widgetId: 'm2', regionId: 'r1', layoutId: 43 });
+      expect(run).toHaveLength(2);
+    });
+
+    it('shows nothing', async () => {
+      await renderer.renderLayout(layout(media('m1', stored)), 43);
+      await vi.advanceTimersByTimeAsync(100);
+      const element = container.querySelector('.renderer-lite-widget');
+      expect(element.childNodes).toHaveLength(0);
+      expect(run).toHaveLength(1);
+    });
+
+    it('does not run a command before its layout is shown', async () => {
+      await renderer.preloadLayout(layout(media('m1', stored)), 43);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(run).toEqual([]);
+    });
+
+    it('runs the command of an overlay, as part of that layout', async () => {
+      await renderer.renderOverlay(layout(media('m1', own)), 90, 1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(run).toEqual([{ commandCode: 'widget-m1', commandString: 'shell|echo hi', widgetId: 'm1', regionId: 'r1', layoutId: 90 }]);
+    });
+
+    it('keeps going without a command', async () => {
+      await renderer.renderLayout(layout(media('m1', '')), 43);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(run).toEqual([]);
+    });
+  });
+
   describe('Canvas Regions (#186)', () => {
     it('should parse region with type="canvas" as isCanvas', () => {
       const xlf = `

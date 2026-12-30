@@ -26,7 +26,7 @@ import { openStream, readText, rewritePlaylist, streamType } from './stream-fetc
 import { attachSyncRelay } from './sync-relay.js';
 import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { getHardwareConfig } from './hardware.js';
-import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readStart } from './commands.js';
+import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readHttpCommands, readLayoutHttpCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
 import { registerConnectorRelay } from './connector-relay.js';
 import { registerHtmlPackages } from './html-package.js';
@@ -511,17 +511,22 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // ─── HTTP commands ────────────────────────────────────────────────
   // CMS commands of the form "http|address|type|options" go to devices, mostly
   // on the local network, that a page cannot reach because of CORS. The page
-  // names the command; only those in the last registration answer of the CMS
-  // are sent, exactly as the CMS wrote them.
+  // names the command; only those in the last registration answer of the CMS,
+  // or in a layout that this server got from it, are sent, as the CMS wrote them.
   let httpCommands = new Set();
   function rememberHttpCommands(answer) {
     httpCommands = readHttpCommands(answer) ?? httpCommands;
   }
 
+  function isInCmsLayout(command, layoutId) {
+    const xlf = /^\d+$/.test(layoutId) && readCmsFile(`${STORE_PREFIX}/layouts/${layoutId}`);
+    return Boolean(xlf) && readLayoutHttpCommands(xlf).has(command);
+  }
+
   app.post('/http-command', async (req, res) => {
-    const { commandString } = req.body || {};
+    const { commandString, layoutId } = req.body || {};
     const command = typeof commandString === 'string' ? normalizeCommand(commandString) : '';
-    if (!httpCommands.has(command)) {
+    if (!httpCommands.has(command) && !isInCmsLayout(command, layoutId)) {
       logServer.warn('HTTP command refused: not one the CMS has sent');
       return res.status(403).json({ error: 'Not a command from the CMS' });
     }

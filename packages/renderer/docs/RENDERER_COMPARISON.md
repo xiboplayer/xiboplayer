@@ -42,7 +42,7 @@
 | Calendar | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
 | Embedded | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
 | HTML package | ✅ Yes | ❌ No | ✅ Yes | ✅ With the local server |
-| Shell command | ❌ No | ✅ Yes | ❌ No | ⚠️ N/A (browser) |
+| Shell command | ❌ No | ✅ Yes | ❌ No | ✅ With the local server or Electron |
 | **Transitions** | | | | |
 | Fade in/out | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
 | Fly in/out (8 dirs) | ✅ Yes | ✅ Yes | ✅ Yes | ✅ Complete |
@@ -130,8 +130,6 @@ All widget types from XLR/Arexibo are supported:
 - Media widgets: ✅ image, video, audio, PDF
 - Dynamic widgets: ✅ text, ticker, clock, weather, calendar, embedded
 - Container widgets: ✅ webpage (iframe)
-
-**Minor gap**: Shell command widgets (Arexibo-only, not applicable to browser)
 
 ---
 
@@ -416,8 +414,7 @@ XLF → Parse → Pre-create Elements → Toggle Visibility → Transitions
 
 ### ❌ Features Not Applicable
 
-1. **Shell Commands**: Browser security prevents this (Arexibo-only)
-2. **Qt Integration**: RendererLite is web-only
+1. **Qt Integration**: RendererLite is web-only
 
 ---
 

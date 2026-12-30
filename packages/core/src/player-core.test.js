@@ -1387,6 +1387,13 @@ describe('PlayerCore', () => {
           expect(JSON.parse(options.body)).toEqual({ commandString: commands.X.commandString });
         });
 
+        it('should name the layout that holds the command', async () => {
+          commands.X.layoutId = 43;
+          await relay(200, { status: 204 });
+          expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({ commandString: commands.X.commandString, layoutId: 43 });
+          delete commands.X.layoutId;
+        });
+
         it('should fail when the device refuses it', async () => {
           expect(await relay(200, { status: 500 })).toEqual({ code: 'X', success: false, status: 500 });
         });

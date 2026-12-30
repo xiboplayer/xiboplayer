@@ -46,6 +46,7 @@ import { createLogger, isDebug, PLAYER_API } from '@xiboplayer/utils';
 import { parseLayoutDuration } from '@xiboplayer/schedule';
 import { asBool, ExprOutOfScope, evalExpr, XpStateStore, parseXpStateInit } from '@xiboplayer/expr';
 import { LayoutPool } from './layout-pool.js';
+import { commandPlatform, readShellCommand } from './shell-command.js';
 
 /**
  * Transition utilities for widget animations
@@ -864,6 +865,11 @@ export class RendererLite {
           });
         }
       }
+    }
+    if (type === 'shellcommand') {
+      const command = readShellCommand({ id, options }, commandPlatform(navigator.userAgent));
+      if (command) commands.push(command);
+      else this.log.warn(`Shell command widget ${id} has no command for this player`);
     }
 
     // Sub-playlist attributes (widgets grouped by parentWidgetId)
@@ -2007,6 +2013,8 @@ export class RendererLite {
         return await this.renderWebpage(widget, region);
       case 'htmlpackage':
         return this.renderHtmlPackage(widget, region);
+      case 'shellcommand':
+        return this.renderShellCommand();
       case 'localvideo':
         return await this.renderVideo(widget, region);
       case 'videoin':
@@ -2743,18 +2751,7 @@ export class RendererLite {
           enableStat: widget.enableStat
         });
 
-        // Execute commands attached to this widget (shell/native commands)
-        if (widget.commands && widget.commands.length > 0) {
-          for (const cmd of widget.commands) {
-            this.emit('widgetCommand', {
-              commandCode: cmd.commandCode,
-              commandString: cmd.commandString,
-              widgetId: widget.id,
-              regionId,
-              layoutId: this.currentLayoutId
-            });
-          }
-        }
+        this._runWidgetCommands(widget, regionId, this.currentLayoutId);
       }
     } catch (error) {
       this.log.error(`Error rendering widget:`, error);
@@ -3345,6 +3342,26 @@ export class RendererLite {
     iframe.style.opacity = '0';
     iframe.src = url;
     return iframe;
+  }
+
+  /**
+   * Ask the player to run the commands of a widget that starts
+   * @param {Object} widget
+   * @param {string} regionId
+   * @param {number} layoutId - The layout, or overlay, that holds the widget
+   */
+  _runWidgetCommands(widget, regionId, layoutId) {
+    for (const { commandCode, commandString } of widget.commands || []) {
+      this.emit('widgetCommand', { commandCode, commandString, widgetId: widget.id, regionId, layoutId });
+    }
+  }
+
+  /** A shell command shows nothing: its command runs when the widget has its turn. */
+  renderShellCommand() {
+    const element = document.createElement('div');
+    element.className = 'renderer-lite-widget';
+    element.style.opacity = '0';
+    return element;
   }
 
   /**
@@ -4375,6 +4392,7 @@ export class RendererLite {
           overlayId, widgetId: widget.id, regionId,
           type: widget.type, duration: widget.duration
         });
+        this._runWidgetCommands(widget, regionId, overlayId);
       }
     } catch (error) {
       this.log.error(`Error rendering overlay widget:`, error);

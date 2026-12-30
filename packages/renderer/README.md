@@ -34,6 +34,7 @@ XLF XML -> RendererLite
                 |       +- renderPdf()          [<canvas>] (multi-page)
                 |       +- renderWebpage()      [<iframe>]
                 |       +- renderHtmlPackage()  [<iframe>] (files of a .htz archive)
+                |       +- renderShellCommand() (shows nothing, emits widgetCommand)
                 |       +- renderVideoIn()      [<video>] (webcam)
                 |       +- renderGenericWidget() [<iframe>] (clock, etc.)
                 |
@@ -119,6 +120,7 @@ renderer.stopOverlay(101);
 | **pdf** | `<canvas>` | Media file | PDF.js multi-page cycling. Page indicator. Time-per-page = duration / pages |
 | **webpage** | `<iframe>` | Direct URL | modeId=1 (URL), modeId=0 (GetResource) |
 | **htmlpackage** | `<iframe>` | .htz archive | Opens `nominatedFile` (default `index.html`). Needs the local server (`@xiboplayer/proxy`), which reads the files from the archive |
+| **shellcommand** | -- | Stored or own command | Shows nothing. Emits `widgetCommand` each time it has its turn. Shell commands need `allowShellCommands` in the player |
 | **clock** | `<iframe>` | GetResource | Digital/analogue variants |
 | **calendar** | `<iframe>` | GetResource | Calendar widget HTML |
 | **weather** | `<iframe>` | GetResource | Weather service HTML |
@@ -220,7 +222,7 @@ renderer.previousWidget('region-id');
 | `layoutDurationUpdated` | `(layoutId, newDuration)` | Video metadata revealed actual duration |
 | `widgetStart` | `({ widgetId, regionId, layoutId, type, duration, enableStat })` | Widget now visible |
 | `widgetEnd` | `({ widgetId, regionId, layoutId, type, enableStat })` | Widget hidden/cycled |
-| `widgetCommand` | `({ commandCode, commandString, widgetId, regionId, layoutId })` | Shell command triggered |
+| `widgetCommand` | `({ commandCode, commandString, widgetId, regionId, layoutId })` | A widget with a command starts. `commandString` is empty for a command stored in the CMS |
 | `widgetAction` | `({ type, widgetId, layoutId, regionId, url })` | Widget webhook URL |
 | `videoError` | `({ storedAs, fileId, errorCode, errorMessage })` | Video playback error |
 | `overlayStart` | `(overlayId, layout)` | Overlay rendered |
