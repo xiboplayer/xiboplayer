@@ -62,6 +62,15 @@ describe('writeConfigFile', () => {
     expect(read(backup)).toEqual(CONFIG);
   });
 
+  it('has saved the configuration when only the backup fails', () => {
+    writeConfigFile(file, CONFIG);
+    fs.rmSync(backup);
+    fs.mkdirSync(path.join(backup, 'in-the-way'), { recursive: true });
+    const changed = { ...CONFIG, displayName: 'Hall' };
+    expect(() => writeConfigFile(file, changed)).not.toThrow();
+    expect(read(file)).toEqual(changed);
+  });
+
   it('does not touch the disk when nothing has changed', () => {
     writeConfigFile(file, CONFIG);
     const rename = vi.spyOn(fs, 'renameSync');

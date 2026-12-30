@@ -316,35 +316,36 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const { cmsUrl } = updates;
     if (!cmsUrl && !updates.sync) return res.status(400).json({ error: 'cmsUrl or sync is required' });
 
-    // Update in-memory config — merge the accepted fields (takes effect on next page load injection)
-    currentPwaConfig = { ...(currentPwaConfig || {}), ...updates };
+    // The address may be new: the content of another CMS has its own folder
+    const changed = { ...(currentPwaConfig || {}), ...updates };
+    const newCmsId = dataDir && cmsUrl ? computeCmsId(cmsUrl) : null;
+    if (newCmsId) changed.cmsId = newCmsId;
 
-    if (cmsUrl) newCmsAddress = '';
-
-    // Reinitialize ContentStore if CMS URL changed (new CMS-namespaced directory)
-    if (dataDir && cmsUrl) {
-      const newCmsId = computeCmsId(cmsUrl);
-      if (newCmsId) {
-        currentPwaConfig.cmsId = newCmsId;
-        store = initContentStore(newCmsId);
-      }
-    }
-
-    logConfig.info('POST /config merged pwaConfig keys:', Object.keys(currentPwaConfig).join(', '));
-
-    // Write config.json — merge existing file + in-memory pwaConfig (POSTed fields included).
-    // Using currentPwaConfig ensures keys that originated from shell defaults
-    // (e.g. controls, logLevel) are persisted even if they were never in the file.
+    // The file first. If it cannot be written, nothing else changes: the page that asked keeps its CMS,
+    // so this server must keep it too, or the player could reach neither.
+    // Merged with the file: keys that came from the shell's defaults (e.g. controls, logLevel) are
+    // kept even if they were never in the file.
     if (configFilePath) {
-      const merged = { ...loadConfigFile(configFilePath).config, ...currentPwaConfig };
+      const merged = { ...loadConfigFile(configFilePath).config, ...changed };
       if (merged.cmsUrl) {
-        writeConfigFile(configFilePath, merged);
+        try {
+          writeConfigFile(configFilePath, merged);
+        } catch (error) {
+          logConfig.error(`config.json not written, configuration unchanged: ${error.message}`);
+          return res.status(500).json({ error: 'config.json could not be written' });
+        }
         logConfig.info(`Wrote config.json: ${configFilePath}`);
       } else {
         // At the next start this file would mean "not configured"
         logConfig.warn('config.json not written: no CMS URL known');
       }
     }
+
+    // Takes effect in the page at its next load
+    currentPwaConfig = changed;
+    if (cmsUrl) newCmsAddress = '';
+    if (newCmsId) store = initContentStore(newCmsId);
+    logConfig.info('POST /config merged pwaConfig keys:', Object.keys(currentPwaConfig).join(', '));
 
     res.json({ ok: true });
   });
