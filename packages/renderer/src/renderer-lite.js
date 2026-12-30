@@ -1687,6 +1687,16 @@ export class RendererLite {
   }
 
   /**
+   * Tell the player that a widget has nothing to show, so that the CMS hears of it.
+   * @param {Object} widget
+   * @param {Object} region
+   * @param {Error} error
+   */
+  _reportWidgetError(widget, region, error) {
+    this.emit('error', { type: 'widgetError', error, message: error?.message, widgetId: widget.id, regionId: region.id });
+  }
+
+  /**
    * Position a widget element to fill its region (hidden by default).
    * @param {HTMLElement} element
    */
@@ -3320,7 +3330,10 @@ export class RendererLite {
    * - One canvas is created and reused for all pages (no DOM churn)
    * - Each page is rendered sequentially (avoids concurrent render errors)
    * - page.cleanup() releases PDF.js internal page buffers after each render
-   * - pdf.destroy() releases the entire document on widget teardown
+   * - loadingTask.destroy() releases the entire document on widget teardown
+   *
+   * When the file cannot be shown the region stays empty: the reason goes to
+   * the log and to the CMS, never to the public in front of the screen.
    * - Active renderTask is cancelled on cleanup to prevent stale renders
    */
   async renderPdf(widget, region) {
@@ -3342,7 +3355,7 @@ export class RendererLite {
         window.pdfjsLib.GlobalWorkerOptions.workerSrc = `${window.location.origin}${basePath}pdf.worker.min.mjs`;
       } catch (error) {
         this.log.error('PDF.js not available:', error);
-        container.innerHTML = '<div style="color:white;padding:20px;text-align:center;">PDF viewer unavailable</div>';
+        this._reportWidgetError(widget, region, error);
         container.style.opacity = '1';
         return container;
       }
@@ -3354,8 +3367,9 @@ export class RendererLite {
       : '';
 
     // Render PDF with multi-page cycling
+    let loadingTask = null;
     try {
-      const loadingTask = window.pdfjsLib.getDocument(pdfUrl);
+      loadingTask = window.pdfjsLib.getDocument({ url: pdfUrl });
       const pdf = await loadingTask.promise;
       const totalPages = pdf.numPages;
       const duration = widget.duration || 60;
@@ -3453,12 +3467,16 @@ export class RendererLite {
         container._pdfCleanup();
         canvas.width = 0;
         canvas.height = 0;
-        pdf.destroy();
+        const task = loadingTask;
+        loadingTask = null;
+        task?.destroy().catch((error) => this.log.warn('PDF was not closed cleanly:', error));
       };
 
     } catch (error) {
       this.log.error('PDF render failed:', error);
-      container.innerHTML = '<div style="color:white;padding:20px;text-align:center;">Failed to load PDF</div>';
+      this._reportWidgetError(widget, region, error);
+      container.replaceChildren();
+      loadingTask?.destroy().catch(() => {});
     }
 
     container.style.opacity = '1';

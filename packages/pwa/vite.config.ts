@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import path from 'path';
 import { readFileSync } from 'fs';
+import { pdfWorker } from './pdf-worker.js';
 
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
 
@@ -12,6 +13,7 @@ const common = {
 // App build (main + setup HTML pages)
 const app = defineConfig({
   define: common,
+  plugins: [pdfWorker()],
   base: './',
   build: {
     outDir: 'dist',

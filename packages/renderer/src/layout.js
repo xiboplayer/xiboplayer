@@ -739,14 +739,13 @@ ${mediaJS}
             pdfjsLib.GlobalWorkerOptions.workerSrc = '${window.location.origin}/player/pdf.worker.min.mjs';
           } catch (error) {
             console.error('[PDF] Failed to load PDF.js:', error);
-            container.innerHTML = '<div style="color:white;padding:20px;text-align:center;">PDF viewer unavailable</div>';
             return;
           }
         }
 
         // Render PDF with multi-page support
         try {
-          const loadingTask = pdfjsLib.getDocument(${safeJsString(pdfSrc)});
+          const loadingTask = pdfjsLib.getDocument({ url: ${safeJsString(pdfSrc)} });
           const pdf = await loadingTask.promise;
           const totalPages = pdf.numPages;
 
@@ -868,7 +867,7 @@ ${mediaJS}
 
         } catch (error) {
           console.error('[PDF] Render failed:', error);
-          container.innerHTML = '<div style="color:white;padding:20px;text-align:center;">Failed to load PDF</div>';
+          container.replaceChildren();
           container.style.opacity = '1';
         }
       }`;
