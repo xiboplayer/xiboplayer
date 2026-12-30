@@ -1,5 +1,137 @@
 # Changelog
 
+## 0.7.25 (2026-12-30)
+
+- fix(renderer): a layout that waits for its widgets is not stalled
+- fix(proxy): run only the shell commands that the CMS has sent
+- fix(proxy,stats): read long addresses in linear time and escape every statistics value
+- fix(utils): read the log level of the configuration file again
+- fix(settings): keep a one minute collection interval
+- fix(schedule): play each layout once per round
+- fix(renderer): show PDF widgets again with PDF.js 6
+- fix(proxy): say why a request failed
+- fix(renderer): commands that ran again or while hidden, items without duration
+- fix(proxy): keep the configured CMS when config.json cannot be written
+- fix(proxy): keep every store path inside the store folder
+- fix(renderer): give a shell command its turn only when its conditions are met
+- fix(pwa): delete the files of the old CMS completely after a transfer
+- feat(pwa,proxy): move to another CMS when the CMS asks for it
+- feat(renderer,proxy): run the shell command widget
+- fix(renderer,pwa): change the state by touch, also with a quoted value
+- fix(proxy): only trust scripts that the CMS sent under their own name
+- feat(renderer,pwa): play an item only when the data matches
+- fix(proxy): check store keys before using them as paths
+- feat(settings,pwa): read day parts in the time zone of the display
+- feat(renderer): play an item only during its day part
+- feat(renderer,proxy): show HTML packages
+- feat(renderer): read the hours of a day part
+- fix(proxy): send files of HTML packages completely and open their folders
+- feat(proxy): serve the files of HTML packages from the archive (unfinished)
+- feat(core,datasource,proxy,pwa): run the data connectors of the CMS
+- fix(proxy)!: check CMS certificates unless relaxSslCerts is true
+- feat(proxy,utils): reach the CMS through an HTTP proxy
+- perf(proxy): do not rewrite an unchanged config.json
+- feat(proxy,xmds,cache,pwa): download files over SOAP
+- fix(proxy): proxy the keys, init segments and tracks of HLS playlists
+- fix(proxy): do not fetch streams from any address of this machine
+- fix(proxy): keep only files that match the MD5 of the CMS
+- feat(settings,pwa): hide the mouse pointer when the CMS disables the mouse
+- fix(proxy): do not store a file whose last bytes were not written
+- feat(settings,stats,pwa): record the position with the proof of play
+- fix(proxy): do not lock a file whose directory cannot be created
+- fix(proxy): store a part of a file only as what it is
+- feat(settings,pwa): tell the CMS the current layout as the profile asks
+- fix(proxy): serve a partly downloaded file only as far as it goes
+- fix(proxy): answer requests beyond the end of a file
+- feat(core): send HTTP commands through the local server
+- feat(settings,pwa): send screenshots in the size set in the CMS
+- feat(settings,cache): download as many files at once as the CMS allows
+- feat(pwa,core,schedule): show the overlays scheduled in the CMS
+- fix(proxy): refuse web pages from elsewhere on a sync relay without secret
+- fix(proxy): survive broken clients of the sync relay
+- fix(proxy): refuse malformed addresses on the sync port
+- fix(pwa): never leave an overlay that is no longer wanted
+- fix(renderer,pwa): end an overlay that is pushed again while shown
+- fix(core,pwa): keep asking the CMS until a new display is approved
+- fix(core): count the duration of a pushed layout from its last push
+- fix(renderer): let touches around an overlay reach the layout
+- fix(renderer): show all widgets of a canvas region in preloaded layouts
+- fix(xmds): read the files each layout depends on
+- feat(proxy): send the HTTP commands of the CMS to devices
+- fix(proxy): run CMS commands that contain a pipe
+- fix(proxy): relay sync messages of joined clients only
+- fix(core): send HTTP commands with their method, headers and body
+- fix(proxy): recover from damaged file metadata in the store
+- fix(proxy): release the write lock when a file cannot be stored
+- fix(schedule,core,xmr): evaluate the schedule criteria the CMS sends
+- fix(proxy): never pass off a broken transfer as complete
+- fix(proxy): survive an API answer that breaks off
+- fix(proxy,cache): let slow downloads finish
+- fix(schedule): count layouts without a duration in share of voice
+- fix(proxy): send the access token to the CMS only
+- fix(proxy): serve the player page only and limit what is fetched for it
+- fix(xmds,pwa): keep the statistics of sync group followers apart
+- fix(core,pwa): move everything to REST when it comes back
+- fix(core,pwa,renderer): show overlays pushed over XMR on top of the layout
+- feat(proxy): warn at start when CMS certificates are not checked
+- fix(proxy): fail to start when the port is taken
+- feat(pwa,proxy): send a page heartbeat to the local server
+- fix(proxy): pass on compressed API answers correctly
+- fix(proxy): answer 504 when the CMS does not reply to a SOAP call
+- fix(cache): do not count media in use as orphaned
+- fix(core,proxy): delete the files the CMS asks to delete
+- fix(core,cache,pwa): never lose a download request
+- fix(cache,proxy,pwa): download files again when they change on the CMS
+- fix(cache,proxy,pwa): resume interrupted large downloads
+- fix(stats,pwa): raise and clear player fault alerts in the CMS
+- fix(xmds): report the text of SOAP faults and do not repeat the call
+- fix(stats,pwa): credit proof of play to the right widget and event
+- fix(stats): send each play once when statistics are aggregated
+- fix(pwa,xmds): refresh the data of widgets over SOAP
+- fix(core): do not connect to XMR when the CMS disables it
+- fix(xmr): notice a dead connection in 90 seconds, not 15 minutes
+- fix(xmr): ignore late events of a replaced socket
+- fix(renderer): drop layout-level touch actions when the layout ends
+- fix(renderer): fire touch actions over widgets shown in an iframe
+- fix(renderer): keep drawers hidden in preloaded and overlay layouts
+- fix(core,xmds): resolve layout codes in navLayout actions
+- fix(proxy): keep credentials out of the log
+- fix(core): do not call GetWeather over XMDS v5
+- fix(utils): bring the hardware key back from its IndexedDB backup
+- fix(xmds): read display tags as name|value
+- fix(xmds,core): run CMS commands sent in the real RegisterDisplay format
+- fix(proxy): survive a damaged config.json
+- fix(core): run each scheduled command once, also across restarts
+- fix(proxy): embed any configuration value safely in the player page
+- fix(proxy): keep configuration and control routes for the player page
+- fix(security): patch high ws and moderate qs vulnerabilities
+- feat(pwa): size and place the player from the display profile
+- fix(core): apply the cached display settings on an offline start
+- feat(settings): read the player area from the display profile
+- fix(pwa): pass the CMS log level to the log reporter and use backlog batch sizes
+- fix(stats): store logs at the CMS log level and bound the log and stats stores
+- feat(utils): add countByIndex and trimOldest IndexedDB helpers
+- fix(renderer): rescale HTML widgets after the display size changes
+- fix(pwa): restore stored media names offline
+- fix(core): restore cached file list on offline start
+- fix(settings): honour the CMS screenShotRequestInterval setting
+- fix(deps): patch HIGH vulns + fix CodeQL analyze mismatch (weekly audit 2026-10-26)
+- fix(xmds): send SubmitScreenShot image as xsd:base64Binary
+- fix(settings): treat equal download window start/end as no restriction
+- fix(cms-testing): fully serialize integration test files
+- fix(cms-testing): pass resolutionId to editLayoutBackground
+- fix(cms-seed): grant the seeded OAuth app the "all" scope
+- fix(ci): bump pinned .github SHA to pull the CMS health-endpoint fix
+- fix(test-stack): use images that exist and probe an endpoint that answers
+- fix(cms-testing): add missing e2e-helpers.js
+- fix(publish): patch xiboplayer-www dispatch URL to new org slug
+- fix(publish): drop explicit pnpm version (packageManager in package.json wins)
+- feat(sw): extract shared URL routing helpers from request handlers
+- feat(sw): RequestHandlerBrowser + JWT→SW bridge for browser mode
+- feat(sw): ContentStoreBrowser — CacheStorage/IndexedDB backend for browser mode
+- feat(pwa): CMS-direct setup flow (online-only mode)
+- feat(renderer): TB3 setvalue dispatcher — xp:setState/newState/delState
+
 ## Unreleased
 
 ### Breaking
