@@ -184,6 +184,8 @@ export class PlayerCore extends EventEmitter {
     this.collectionInterval = null;
     this._firstCollectionTimer = null;
     this.pendingLayouts = new Map(); // layoutId -> required media IDs
+    this._failedLayouts = new Set(); // layoutIds that could not be built; tried again after the next change
+    this._lastShownLayoutId = null; // what to show again while nothing else can be played
     this._layoutMediaStatus = new Map(); // layoutFile → { ready: boolean, missing: string[] }
     this.offlineMode = false; // Track whether we're currently in offline mode
     this._normalCollectInterval = null; // Saved interval to restore after offline retry
@@ -460,6 +462,7 @@ export class PlayerCore extends EventEmitter {
    */
   _evaluateAndSwitchLayout(layoutFiles, context) {
     const prefix = context ? `${context}: ` : '';
+    this._failedLayouts.clear(); // their files may have changed
     this.updateDataConnectors();
 
     // Use the queue (not raw layoutFiles) for play/expire decisions.
@@ -981,10 +984,6 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
-   * Mark layout as ready and current
-   * Called by platform after it successfully renders the layout
-   */
-  /**
    * Clear the preparing-layout guard.
    * Called by platform layer when preparation is cancelled or skipped.
    */
@@ -992,9 +991,15 @@ export class PlayerCore extends EventEmitter {
     this._preparingLayoutId = null;
   }
 
+  /**
+   * Mark layout as ready and current
+   * Called by platform after it successfully renders the layout
+   */
   setCurrentLayout(layoutId) {
     this.currentLayoutId = layoutId;
+    this._lastShownLayoutId = layoutId;
     this._preparingLayoutId = null;
+    this._failedLayouts.clear();
     this._lastLayoutChangeTime = new Date().toISOString();
     this._statusCode = 1; // Running
     this.pendingLayouts.delete(layoutId);
@@ -1025,51 +1030,47 @@ export class PlayerCore extends EventEmitter {
   }
 
   /**
+   * Can this layout be shown now, as far as is known? Not if it waits for
+   * files, could not be built, or is blacklisted.
+   * @param {number} layoutId
+   * @returns {boolean}
+   */
+  _isPlayable(layoutId) {
+    return !this.pendingLayouts.has(layoutId)
+      && !this._failedLayouts.has(layoutId)
+      && !this.isLayoutBlacklisted(layoutId);
+  }
+
+  /** The default layout of the schedule as { layoutId, layoutFile }, or null. */
+  _getDefaultLayout() {
+    const layoutFile = this.schedule.schedule?.default;
+    const layoutId = layoutFile ? parseLayoutFile(layoutFile) : 0;
+    return layoutId ? { layoutId, layoutFile } : null;
+  }
+
+  /**
    * Get the next layout from the pre-calculated schedule queue.
-   * Pops the next entry, skipping blacklisted layouts.
+   * Pops entries until one can be played, for one round of the queue at most.
+   * If none can, the default layout is used; if that cannot be played either,
+   * the result is the entry whose turn it was, so it can be checked again.
    * Returns { layoutId, layoutFile } or null.
    */
   getNextLayout() {
-    const entry = this.schedule.popNextFromQueue(
-      this._layoutDurations,
-      this._queueOptions
-    );
-
-    if (!entry) {
-      // No queue entries — try default
-      const defaultFile = this.schedule.schedule?.default;
-      if (defaultFile) {
-        const layoutId = parseLayoutFile(defaultFile);
-        return { layoutId, layoutFile: defaultFile };
-      }
-      return null;
+    const { queue } = this.schedule.getScheduleQueue(this._layoutDurations, this._queueOptions);
+    let first = null;
+    for (let i = 0; i < Math.max(queue.length, 1); i++) {
+      const entry = this.schedule.popNextFromQueue(this._layoutDurations, this._queueOptions);
+      if (!entry) break;
+      const next = { layoutId: parseLayoutFile(entry.layoutId), layoutFile: entry.layoutId };
+      if (this._isPlayable(next.layoutId)) return next;
+      log.info(`Layout ${next.layoutId} cannot be played yet, skipping it`);
+      first ??= next;
     }
 
-    const layoutId = parseLayoutFile(entry.layoutId);
-
-    if (this.isLayoutBlacklisted(layoutId)) {
-      // Try next entries (up to queue length) to find a non-blacklisted one
-      const { queue } = this.schedule.getScheduleQueue(
-        this._layoutDurations,
-        this._queueOptions
-      );
-      for (let i = 0; i < queue.length - 1; i++) {
-        const next = this.schedule.popNextFromQueue(
-          this._layoutDurations,
-          this._queueOptions
-        );
-        if (next) {
-          const nextId = parseLayoutFile(next.layoutId);
-          if (!this.isLayoutBlacklisted(nextId)) {
-            return { layoutId: nextId, layoutFile: next.layoutId };
-          }
-        }
-      }
-      // All blacklisted — return this one anyway to avoid blank screen
-      log.warn('All queued layouts are blacklisted, using current entry as fallback');
-    }
-
-    return { layoutId, layoutFile: entry.layoutId };
+    const defaultLayout = this._getDefaultLayout();
+    if (!first || (defaultLayout && this._isPlayable(defaultLayout.layoutId))) return defaultLayout;
+    log.warn(`No queued layout can be played, using ${first.layoutId} as fallback`);
+    return first;
   }
 
   /**
@@ -1096,11 +1097,11 @@ export class PlayerCore extends EventEmitter {
       );
       if (!after) return null;
       const afterId = parseLayoutFile(after.layoutId);
-      if (afterId === this.currentLayoutId || this.isLayoutBlacklisted(afterId)) return null;
+      if (afterId === this.currentLayoutId || !this._isPlayable(afterId)) return null;
       return { layoutId: afterId, layoutFile: after.layoutId };
     }
 
-    if (this.isLayoutBlacklisted(layoutId)) return null;
+    if (!this._isPlayable(layoutId)) return null;
 
     return { layoutId, layoutFile: entry.layoutId };
   }

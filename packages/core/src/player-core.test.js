@@ -1821,6 +1821,60 @@ describe('PlayerCore', () => {
 
         expect(result).toEqual({ layoutId: 999, layoutFile: '999.xlf' });
       });
+
+      describe('with layouts that cannot be played', () => {
+        const ids = () => core.getNextLayout()?.layoutId;
+
+        beforeEach(() => {
+          mockSchedule._defaultQueue = [100, 200, 300].map(id => ({ layoutId: `${id}.xlf`, duration: 60 }));
+          mockSchedule.schedule = { default: '999.xlf' };
+        });
+
+        it('should skip a layout that waits for its files', () => {
+          core.setPendingLayout(100, ['1.mp4']);
+          expect([ids(), ids(), ids()]).toEqual([200, 300, 200]);
+        });
+
+        it('should skip a layout that could not be built, until another one is shown', () => {
+          core._failedLayouts.add(200);
+          expect([ids(), ids()]).toEqual([100, 300]);
+          core.setCurrentLayout(300);
+          expect([ids(), ids()]).toEqual([100, 200]);
+        });
+
+        it('should play a layout again once its files are here', () => {
+          core.setPendingLayout(100, ['1.mp4']);
+          expect(ids()).toBe(200);
+          core.pendingLayouts.delete(100);
+          expect([ids(), ids()]).toEqual([300, 100]);
+        });
+
+        it('should use the default layout when nothing in the queue can be played', () => {
+          for (const id of [100, 200, 300]) core.setPendingLayout(id, ['1.mp4']);
+          expect(ids()).toBe(999);
+        });
+
+        it('should give the entry whose turn it is when the default cannot be played either', () => {
+          for (const id of [100, 200, 300, 999]) core.setPendingLayout(id, ['1.mp4']);
+          mockSchedule._queuePosition = 1;
+          expect(ids()).toBe(200);
+          expect(mockSchedule.popNextFromQueue).toHaveBeenCalledTimes(3); // one round, then stop
+        });
+
+        it('should not take default 0 for a layout', () => {
+          mockSchedule.schedule = { default: '0' };
+          for (const id of [100, 200, 300]) core.setPendingLayout(id, ['1.mp4']);
+          expect(ids()).toBe(100);
+          mockSchedule._defaultQueue = [];
+          mockSchedule.popNextFromQueue.mockReturnValue(null);
+          expect(core.getNextLayout()).toBeNull();
+        });
+
+        it('should not preload a layout that cannot be played', () => {
+          core.setPendingLayout(100, ['1.mp4']);
+          expect(core.peekNextLayout()).toBeNull();
+        });
+      });
     });
 
     describe('advanceToNextLayout', () => {
