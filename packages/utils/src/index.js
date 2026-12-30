@@ -6,10 +6,12 @@ export const VERSION = pkg.version;
 export { createLogger, setLogLevel, getLogLevel, isDebug, applyCmsLogLevel, mapCmsLogLevel, registerLogSink, unregisterLogSink, LOG_LEVELS } from './logger.js';
 export { EventEmitter } from './event-emitter.js';
 import { config as _config } from './config.js';
+import { withoutTrailingSlashes } from './url.js';
 export { config, SHELL_ONLY_KEYS, extractPwaConfig, computeCmsId, warnPlatformMismatch } from './config.js';
 export { fetchWithRetry } from './fetch-retry.js';
 export { openIDB, queryByIndex, deleteByIds, countByIndex, trimOldest } from './idb.js';
 export { CmsApiClient, CmsApiError } from './cms-api.js';
+export { withoutTrailingSlashes } from './url.js';
 
 /**
  * CMS Player API base path — all media, dependencies, and widgets are served
@@ -30,6 +32,6 @@ export let PLAYER_API = _playerApi;
 
 /** Override the Player API base path at runtime (call before route registration). */
 export function setPlayerApi(base) {
-  _playerApi = base.replace(/\/+$/, '');
+  _playerApi = withoutTrailingSlashes(base);
   PLAYER_API = _playerApi;
 }
