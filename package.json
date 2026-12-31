@@ -16,10 +16,10 @@
     "lint:fix": "biome lint --fix"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.6",
+    "@biomejs/biome": "^2.6.12",
     "@vitest/coverage-v8": "^5.0.5",
     "@vitest/ui": "^5.0.5",
-    "fake-indexeddb": "^6.2.7",
+    "fake-indexeddb": "^6.2.9",
     "jsdom": "^30.1.2",
     "vitest": "^5.0.5"
   },
