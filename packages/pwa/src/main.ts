@@ -60,7 +60,20 @@ let computeStagger: any;
 // SDK package versions (populated in loadCoreModules)
 const sdkVersions: Record<string, string> = {};
 
-class PwaPlayer {
+/** A submission without an answer for this long does not hold back the next one */
+const SUBMISSION_LIMIT_MS = 10 * 60_000;
+
+interface SubmissionOptions {
+  name: string;
+  pendingFlag: '_pendingFollowerStats' | '_pendingFollowerLogs';
+  getItems: () => Promise<any[]>;
+  formatFn: (items: any[]) => string;
+  delegateFn: (xml: string) => void;
+  submitFn: (xml: string) => Promise<any>;
+  clearFn: (items: any[]) => Promise<void>;
+}
+
+export class PwaPlayer {
   private renderer!: RendererLite;
   private core!: PlayerCore;
   private xmds!: any;
@@ -98,6 +111,7 @@ class PwaPlayer {
   private _pendingFollowerStats: any[] | null = null; // In-flight stats delegated to lead
   private _pendingFollowerLogs: any[] | null = null; // In-flight logs delegated to lead
   private _delegatedAt = 0; // When stats or logs were last delegated
+  private _submissions = new Map<string, { since: number; done: Promise<void> }>(); // Running submissions of stats and logs
   private _leadSubmits = true; // False once the lead left a delegation unanswered
   private _iframeObserver: MutationObserver | null = null; // Iframe key-forwarding observer
   private _swIcHandler: any = null; // SW Interactive Control message handler
@@ -2693,18 +2707,27 @@ class PwaPlayer {
   }
 
   /**
+   * Submit stats or logs, or join the submission that is still running: its
+   * records are in the store until the CMS answers, a second one would send
+   * them again.
+   */
+  private submitCollectedData(options: SubmissionOptions): Promise<void> {
+    const { name } = options;
+    const running = this._submissions.get(name);
+    if (running && performance.now() - running.since < SUBMISSION_LIMIT_MS) return running.done;
+
+    const done = this.runSubmission(options).finally(() => {
+      if (this._submissions.get(name)?.done === done) this._submissions.delete(name);
+    });
+    this._submissions.set(name, { since: performance.now(), done });
+    return done;
+  }
+
+  /**
    * Generic submission pipeline for stats and logs.
    * Handles in-flight guard, sync delegation, CMS submission, and cleanup.
    */
-  private async submitCollectedData(options: {
-    name: string;
-    pendingFlag: '_pendingFollowerStats' | '_pendingFollowerLogs';
-    getItems: () => Promise<any[]>;
-    formatFn: (items: any[]) => string;
-    delegateFn: (xml: string) => void;
-    submitFn: (xml: string) => Promise<any>;
-    clearFn: (items: any[]) => Promise<void>;
-  }): Promise<void> {
+  private async runSubmission(options: SubmissionOptions): Promise<void> {
     const { name, pendingFlag, getItems, formatFn, delegateFn, submitFn, clearFn } = options;
 
     // Guard: don't start a new delegation while one is in-flight. If the lead does

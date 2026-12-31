@@ -25,6 +25,9 @@ export const DEFAULT_MAX_LOGS = 10000;
 /** Default maximum number of stored stat records */
 export const DEFAULT_MAX_STATS = 100000;
 
+/** Maximum number of stat records kept in memory while they cannot be written */
+export const MAX_UNSAVED = 1000;
+
 /** Check the record count after this many writes */
 export const TRIM_EVERY_WRITES = 100;
 

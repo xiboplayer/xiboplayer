@@ -6,6 +6,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StatsCollector, formatStats } from './stats-collector.js';
+import { MAX_UNSAVED } from './storage-limits.js';
 
 describe('StatsCollector', () => {
   let collector;
@@ -873,5 +874,203 @@ describe('Location on proof of play', () => {
       ['LOCATION:41.3874,2.1686', '30', '2'],
       ['LOCATION:40.4168,-3.7038', '5', '1'],
     ]);
+  });
+});
+
+describe('Each play counts once', () => {
+  let collector;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 5, 1, 12, 0, 0));
+    collector = new StatsCollector();
+    await collector.init();
+    await collector.clearAllStats();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await collector.clearAllStats();
+    collector.db.close();
+    vi.useRealTimers();
+  });
+
+  const pass = (seconds) => vi.advanceTimersByTime(seconds * 1000);
+  const durations = async () => (await collector.getAllStats()).map(s => s.duration);
+
+  /** Let the next `times` writes fail after `after` more records */
+  function failWrites(times, after = 0, name = 'UnknownError') {
+    const add = IDBObjectStore.prototype.add;
+    let written = 0;
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (record) {
+      if (written++ >= after && times > 0) {
+        times--;
+        throw new DOMException('disk trouble', name);
+      }
+      return add.call(this, record);
+    });
+  }
+
+  // The renderer reports the end of a play and the start of the next one in
+  // the same moment: neither call waits until the other has written.
+  it('when a layout starts again in the moment it ends', async () => {
+    await collector.startLayout(1, 7);
+    pass(10);
+    await Promise.all([collector.endLayout(1, 7), collector.startLayout(1, 7)]);
+    pass(20);
+    await collector.endLayout(1, 7);
+
+    expect(await durations()).toEqual([10, 20]);
+  });
+
+  it('when a widget starts again in the moment it ends', async () => {
+    await collector.startWidget(5, 1, 7, 50);
+    pass(10);
+    await Promise.all([collector.endWidget(5, 1, 7, 50), collector.startWidget(5, 1, 7, 50)]);
+    pass(20);
+    await collector.endWidget(5, 1, 7, 50);
+
+    expect(await durations()).toEqual([10, 20]);
+  });
+
+  it('when a layout is started again while it plays, and ends before that is written', async () => {
+    await collector.startLayout(1, 7);
+    pass(10);
+    const restarted = collector.startLayout(1, 7);
+    pass(3);
+    await Promise.all([restarted, collector.endLayout(1, 7)]);
+
+    expect(await durations()).toEqual([10, 3]);
+    expect(collector.inProgressStats.size).toBe(0);
+  });
+
+  it('when a widget is started again while it plays, and ends before that is written', async () => {
+    await collector.startWidget(5, 1, 7, 50);
+    pass(10);
+    const restarted = collector.startWidget(5, 1, 7, 50);
+    pass(3);
+    await Promise.all([restarted, collector.endWidget(5, 1, 7, 50)]);
+
+    expect(await durations()).toEqual([10, 3]);
+    expect(collector.inProgressStats.size).toBe(0);
+  });
+
+  it('when its end is reported twice', async () => {
+    await collector.startLayout(1, 7);
+    await collector.startWidget(5, 1, 7, 50);
+    pass(10);
+    await Promise.all([
+      collector.endWidget(5, 1, 7, 50), collector.endWidget(5, 1, 7, 50),
+      collector.endLayout(1, 7), collector.endLayout(1, 7),
+    ]);
+
+    expect(await durations()).toEqual([10, 10]);
+  });
+
+  it('when it could not be written at first', async () => {
+    await collector.startLayout(1, 7);
+    pass(10);
+    failWrites(1);
+    await expect(collector.endLayout(1, 7)).rejects.toThrow();
+    pass(60);
+    await collector.startLayout(1, 7);
+    pass(20);
+    await collector.endLayout(1, 7);
+
+    expect(await durations()).toEqual([10, 20]);
+  });
+
+  it('when the database was full at first', async () => {
+    await collector.startLayout(1, 7);
+    pass(10);
+    failWrites(1, 0, 'QuotaExceededError');
+    await collector.endLayout(1, 7);
+
+    expect(await durations()).toEqual([10]);
+  });
+
+  it('when the page closes: the write does not wait for anything', async () => {
+    await collector.startLayout(1, 7);
+    const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+    const ended = collector.endLayout(1, 7);
+
+    expect(commit).toHaveBeenCalledOnce();
+    await ended;
+  });
+
+  it('when the browser takes a write back', async () => {
+    vi.spyOn(IDBTransaction.prototype, 'commit').mockImplementationOnce(() => {});
+    const add = IDBObjectStore.prototype.add;
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(function (record) {
+      const request = add.call(this, record);
+      request.onsuccess = () => this.transaction.abort();
+      return request;
+    });
+    await collector.startLayout(1, 7);
+    pass(10);
+    await expect(collector.endLayout(1, 7)).rejects.toThrow();
+    await collector.startLayout(1, 7);
+    pass(20);
+    await collector.endLayout(1, 7);
+
+    expect(await durations()).toEqual([10, 20]);
+  });
+
+  it('keeps the newest ones when nothing can be written for a long time', async () => {
+    failWrites(MAX_UNSAVED + 2);
+    for (let i = 0; i <= MAX_UNSAVED + 2; i++) {
+      await collector.startLayout(i, 7);
+      await collector.endLayout(i, 7).catch(() => {});
+    }
+
+    const saved = (await collector.getAllStats()).map(s => s.layoutId);
+    expect(saved).toHaveLength(MAX_UNSAVED + 1);
+    expect(saved[0]).toBe(2);
+    expect(saved.at(-1)).toBe(MAX_UNSAVED + 2);
+  });
+
+  it('when only a part of it could be written', async () => {
+    vi.setSystemTime(new Date(2026, 5, 1, 12, 59, 50));
+    await collector.startLayout(1, 7);
+    pass(30);
+    failWrites(1, 1);
+    await expect(collector.endLayout(1, 7)).rejects.toThrow();
+    await collector.startLayout(2, 7);
+    pass(5);
+    await collector.endLayout(2, 7);
+
+    expect((await collector.getAllStats()).map(s => [s.layoutId, s.duration]))
+      .toEqual([[1, 10], [1, 20], [2, 5]]);
+  });
+
+  it('when it ends between reading the records and deleting the sent ones', async () => {
+    for (const read of ['getStatsForSubmission', 'getAggregatedStatsForSubmission']) {
+      await collector.startLayout(1, 7);
+      pass(10);
+      await collector.endLayout(1, 7);
+
+      const sent = await collector[read]();
+      expect(sent.map(s => s.duration)).toEqual([10]);
+      await collector.startLayout(1, 7);
+      pass(20);
+      await collector.endLayout(1, 7);
+      await collector.clearSubmittedStats(sent);
+
+      const next = await collector[read]();
+      expect(next.map(s => s.duration)).toEqual([20]);
+      await collector.clearSubmittedStats(next);
+    }
+    expect(await durations()).toEqual([]);
+  });
+
+  it('when the player starts again with records not sent yet', async () => {
+    await collector.startLayout(1, 7);
+    pass(10);
+    await collector.endLayout(1, 7);
+    collector.db.close();
+
+    collector = new StatsCollector();
+    await collector.init();
+    expect((await collector.getStatsForSubmission()).map(s => s.duration)).toEqual([10]);
   });
 });
