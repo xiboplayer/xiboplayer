@@ -25,6 +25,7 @@ if (jsonOutput) {
     gpu_va_driver: hw.gpu ? (hw.gpu.vaDriver || '') : '',
     gpu_vendor: hw.gpu ? hw.gpu.name : '',
     gpu_has_display: hw.gpu ? hw.gpu.hasDisplay : false,
+    gpu_software: hw.software,
     ram_gb: hw.memory.totalRAM_GB,
     cpu_count: hw.memory.cpuCount,
     max_old_space_mb: hw.memory.maxOldSpaceMB,
