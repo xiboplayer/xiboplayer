@@ -4458,6 +4458,11 @@ export class RendererLite {
       clearTimeout(this._deferredTimerFallback);
       this._deferredTimerFallback = null;
     }
+
+    // While currentLayoutId is still set: the widgetEnd events carry it
+    this._clearRegionTimers(this.regions);
+    this._stopAllRegionWidgets(this.regions, this._stopWidgetBound);
+
     this.currentLayout = null;
     this.currentLayoutId = null;
 
@@ -4479,9 +4484,6 @@ export class RendererLite {
         this.revokeBlobUrlsForLayout(endedLayoutId);
       }
 
-      // Stop all regions — use helper to stop ALL started widgets (canvas fix)
-      this._clearRegionTimers(this.regions);
-      this._stopAllRegionWidgets(this.regions, this._stopWidgetBound);
       for (const [, region] of this.regions) {
         // Release video/audio resources before removing from DOM
         LayoutPool.releaseMediaElements(region.element);

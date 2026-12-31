@@ -11,7 +11,7 @@
 
 import { createLogger, openIDB, queryByIndex, deleteByIds, countByIndex, trimOldest } from '@xiboplayer/utils';
 import { formatDateTime, escapeXml } from './format-helpers.js';
-import { DEFAULT_MAX_STATS, TRIM_EVERY_WRITES, submissionBatchSize } from './storage-limits.js';
+import { DEFAULT_MAX_STATS, MAX_UNSAVED, TRIM_EVERY_WRITES, submissionBatchSize } from './storage-limits.js';
 
 const log = createLogger('@xiboplayer/stats');
 
@@ -54,6 +54,7 @@ export class StatsCollector {
     this.inProgressStats = new Map(); // Track in-progress stats by key
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_STATS;
     this._writesSinceTrim = 0;
+    this._unsaved = []; // Ended plays that could not be written yet
   }
 
   /**
@@ -137,14 +138,7 @@ export class StatsCollector {
     const key = `layout-${layoutId}`;
 
     // Layout replay: end previous cycle silently before starting new one
-    if (this.inProgressStats.has(key)) {
-      const prev = this.inProgressStats.get(key);
-      prev.end = new Date();
-      prev.duration = Math.floor((prev.end - prev.start) / 1000);
-      await this._saveStatSplit(prev);
-      this.inProgressStats.delete(key);
-      log.debug(`Layout ${layoutId} replay - ended previous cycle (${prev.duration}s)`);
-    }
+    const prev = this._finish(key);
 
     const stat = {
       type: 'layout',
@@ -159,6 +153,11 @@ export class StatsCollector {
 
     this.inProgressStats.set(key, stat);
     log.debug(`Started tracking layout ${layoutId} (schedule ${scheduleId})`);
+
+    if (prev) {
+      await this._saveStatSplit(prev);
+      log.debug(`Layout ${layoutId} replay - ended previous cycle (${prev.duration}s)`);
+    }
   }
 
   /**
@@ -178,21 +177,16 @@ export class StatsCollector {
     }
 
     const key = `layout-${layoutId}`;
-    const stat = this.inProgressStats.get(key);
+    const stat = this._finish(key);
 
     if (!stat) {
       log.debug(`Layout ${layoutId} not found in progress (may have been ended by replay)`);
       return;
     }
 
-    // Calculate duration in seconds
-    stat.end = new Date();
-    stat.duration = Math.floor((stat.end - stat.start) / 1000);
-
     // Save to database (splitting at hour boundaries for CMS aggregation)
     try {
       await this._saveStatSplit(stat);
-      this.inProgressStats.delete(key);
       log.debug(`Ended tracking layout ${layoutId} (${stat.duration}s)`);
     } catch (error) {
       log.error(`Failed to save layout stat ${layoutId}:`, error);
@@ -231,14 +225,7 @@ export class StatsCollector {
     const key = this._widgetKey(mediaId, layoutId, widgetId);
 
     // Widget replay: end previous cycle silently before starting new one
-    if (this.inProgressStats.has(key)) {
-      const prev = this.inProgressStats.get(key);
-      prev.end = new Date();
-      prev.duration = Math.floor((prev.end - prev.start) / 1000);
-      await this._saveStatSplit(prev);
-      this.inProgressStats.delete(key);
-      log.debug(`Widget ${mediaId} replay - ended previous cycle (${prev.duration}s)`);
-    }
+    const prev = this._finish(key);
 
     const stat = {
       type: 'media',
@@ -255,6 +242,25 @@ export class StatsCollector {
 
     this.inProgressStats.set(key, stat);
     log.debug(`Started tracking widget ${mediaId} in layout ${layoutId}`);
+
+    if (prev) {
+      await this._saveStatSplit(prev);
+      log.debug(`Widget ${mediaId} replay - ended previous cycle (${prev.duration}s)`);
+    }
+  }
+
+  /**
+   * End the play in progress under this key and forget it before anything is
+   * written: the next play of the same key can start or end during the write.
+   * @returns {Object|undefined} The ended play
+   */
+  _finish(key) {
+    const stat = this.inProgressStats.get(key);
+    if (!stat) return undefined;
+    this.inProgressStats.delete(key);
+    stat.end = new Date();
+    stat.duration = Math.floor((stat.end - stat.start) / 1000);
+    return stat;
   }
 
   /** In-progress key: two widgets of a layout can show the same media */
@@ -281,21 +287,16 @@ export class StatsCollector {
     }
 
     const key = this._widgetKey(mediaId, layoutId, widgetId);
-    const stat = this.inProgressStats.get(key);
+    const stat = this._finish(key);
 
     if (!stat) {
       log.debug(`Widget ${mediaId} not found in progress (expected during layout transitions)`);
       return;
     }
 
-    // Calculate duration in seconds
-    stat.end = new Date();
-    stat.duration = Math.floor((stat.end - stat.start) / 1000);
-
     // Save to database (splitting at hour boundaries for CMS aggregation)
     try {
       await this._saveStatSplit(stat);
-      this.inProgressStats.delete(key);
       log.debug(`Ended tracking widget ${mediaId} (${stat.duration}s)`);
     } catch (error) {
       log.error(`Failed to save widget stat ${mediaId}:`, error);
@@ -522,6 +523,7 @@ export class StatsCollector {
       request.onsuccess = () => {
         log.debug('Cleared all stats');
         this.inProgressStats.clear();
+        this._unsaved = [];
         resolve();
       };
 
@@ -533,34 +535,41 @@ export class StatsCollector {
   }
 
   /**
-   * Save a stat to IndexedDB
+   * Save stats to IndexedDB: all of them or none
+   * @param {Object[]} stats
    * @private
    */
-  async _saveStat(stat) {
+  async _saveStats(stats) {
+    try {
+      await this._writeStats(stats);
+    } catch (error) {
+      if (error?.name !== 'QuotaExceededError') throw error;
+      log.error('IndexedDB quota exceeded - cleaning old stats');
+      await this._cleanOldStats();
+      await this._writeStats(stats); // Retry once after cleanup
+    }
+    this._afterWrite(stats.length);
+  }
+
+  /** @private */
+  _saveStat(stat) {
+    return this._saveStats([stat]);
+  }
+
+  /** @private */
+  _writeStats(stats) {
     return new Promise((resolve, reject) => {
       const transaction = this.db.transaction([STATS_STORE], 'readwrite');
-      const store = transaction.objectStore(STATS_STORE);
-      const request = store.add(stat);
-
-      request.onsuccess = () => {
-        this._afterWrite();
-        resolve(request.result);
-      };
-
-      request.onerror = () => {
-        // Check for quota exceeded error
-        if (request.error.name === 'QuotaExceededError') {
-          log.error('IndexedDB quota exceeded - cleaning old stats');
-          this._cleanOldStats().then(() => {
-            // Retry once after cleanup
-            const retryRequest = store.add(stat);
-            retryRequest.onsuccess = () => resolve(retryRequest.result);
-            retryRequest.onerror = () => reject(retryRequest.error);
-          }).catch(reject);
-        } else {
-          reject(request.error);
-        }
-      };
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error('Write aborted'));
+      try {
+        const store = transaction.objectStore(STATS_STORE);
+        for (const stat of stats) store.add(stat);
+        transaction.commit(); // Now: the page may be closing
+      } catch (error) {
+        reject(error);
+        transaction.abort();
+      }
     });
   }
 
@@ -569,8 +578,9 @@ export class StatsCollector {
    * TRIM_EVERY_WRITES writes.
    * @private
    */
-  _afterWrite() {
-    if (++this._writesSinceTrim >= TRIM_EVERY_WRITES) {
+  _afterWrite(count) {
+    this._writesSinceTrim += count;
+    if (this._writesSinceTrim >= TRIM_EVERY_WRITES) {
       this._writesSinceTrim = 0;
       this.trim().catch(() => {});
     }
@@ -625,6 +635,7 @@ export class StatsCollector {
 
   /**
    * Save a stat to IndexedDB, splitting at hour boundaries first.
+   * What cannot be written is kept and written with the next stat.
    * @param {Object} stat - Finalized stat with start, end, duration
    * @private
    */
@@ -633,7 +644,14 @@ export class StatsCollector {
     const position = this._position();
     for (const part of parts) {
       if (position) part.engagements = [{ tag: `LOCATION:${position}`, duration: part.duration, count: 1 }];
-      await this._saveStat(part);
+    }
+    const stats = [...this._unsaved, ...parts];
+    this._unsaved = [];
+    try {
+      await this._saveStats(stats);
+    } catch (error) {
+      this._unsaved = [...stats, ...this._unsaved].slice(-MAX_UNSAVED);
+      throw error;
     }
   }
 

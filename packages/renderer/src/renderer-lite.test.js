@@ -3515,6 +3515,28 @@ describe('RendererLite', () => {
       vi.useRealTimers();
     });
 
+    it.each([
+      ['rendered', () => {}],
+      ['preloaded', (xlf) => renderer.preloadLayout(xlf, 7)],
+    ])('ends the widgets of a stopped %s layout before the layout, with its id', async (_, prepare) => {
+      const events = [];
+      renderer.on('widgetStart', (e) => events.push(`start ${e.widgetId} in ${e.layoutId}`));
+      renderer.on('widgetEnd', (e) => events.push(`end ${e.widgetId} in ${e.layoutId}`));
+      renderer.on('layoutEnd', (id) => events.push(`end layout ${id}`));
+      const xlf = `<layout width="1920" height="1080" duration="10">
+        <region id="r1" width="1920" height="1080" top="0" left="0">
+          <media id="m1" type="text" duration="10"><raw>Hello</raw></media>
+        </region>
+      </layout>`;
+
+      await prepare(xlf);
+      await renderer.renderLayout(xlf, 7);
+      await vi.waitFor(() => expect(events).toEqual(['start m1 in 7']));
+      renderer.stopCurrentLayout();
+
+      expect(events).toEqual(['start m1 in 7', 'end m1 in 7', 'end layout 7']);
+    });
+
     it('should balance starts and ends during multi-widget cycling', async () => {
       vi.useFakeTimers();
       let startCount = 0;
