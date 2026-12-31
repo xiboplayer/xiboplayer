@@ -41,7 +41,7 @@ Current coverage: **82 test cases** (26 XmrClient + 56 XmrWrapper)
 - ✅ **Reconnect interval** (2 tests) - 60s health check, no reconnect after stop
 - ✅ **stop()** (2 tests) - Cleanup, safe when not started
 - ✅ **on()/emit()** (4 tests) - Multiple listeners, unsubscribe, error isolation
-- ✅ **send()** (2 tests) - JSON via WebSocket, throw when disconnected
+- ✅ **What the player sends** (1 test) - Only the init message
 
 **XmrWrapper** (`xmr-wrapper.test.js`):
 - ✅ **Constructor** (1 test) - Initialization and state
@@ -50,7 +50,6 @@ Current coverage: **82 test cases** (26 XmrClient + 56 XmrWrapper)
 - ✅ **CMS commands** (31 tests) - All 13 commands + error handling
 - ✅ **stop() method** (3 tests) - Cleanup, error handling
 - ✅ **isConnected()** (3 tests) - Connection state queries
-- ✅ **send()** (4 tests) - Sending messages to CMS
 - ✅ **Edge cases** (3 tests) - Simultaneous commands, rapid cycles
 - ✅ **Memory management** (1 test) - Instance cleanup
 

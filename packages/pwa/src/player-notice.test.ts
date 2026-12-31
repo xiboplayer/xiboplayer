@@ -114,7 +114,7 @@ describe.each([['REST', true], ['SOAP', false]])('The screen without content (%s
     // The player starts when the page is loaded: not in this test
     vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading');
     await import('./main.js');
-    await Promise.all([import('@xiboplayer/xmr'), import('@xiboplayer/stats'), import('@xiboplayer/xmds'), import('@xiboplayer/settings'), import('@xiboplayer/sync')]);
+    await Promise.all([import('@xiboplayer/xmr'), import('@xiboplayer/stats'), import('@xiboplayer/xmds'), import('@xiboplayer/settings'), import('@xiboplayer/sync'), import('@xiboplayer/sw')]);
   });
 
   beforeEach(() => {
