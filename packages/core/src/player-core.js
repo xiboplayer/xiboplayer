@@ -473,7 +473,9 @@ export class PlayerCore extends EventEmitter {
 
     if (queue.length > 0) {
       if (this.currentLayoutId) {
-        const stillInQueue = queue.some(e => parseLayoutFile(e.layoutId) === this.currentLayoutId);
+        // A pushed layout stays until its time is over: the queue does not have it
+        const stillInQueue = this.isPushedLayout(this.currentLayoutId)
+          || queue.some(e => parseLayoutFile(e.layoutId) === this.currentLayoutId);
 
         if (!stillInQueue) {
           // Schedule changed and current layout is no longer in the queue — expire immediately.

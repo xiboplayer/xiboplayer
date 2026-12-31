@@ -356,4 +356,21 @@ describe('Rotation', () => {
     await seconds(5);
     expect(started()).toEqual([2]);
   });
+
+  it('keeps a pushed layout on the screen when the schedule changes', async () => {
+    arrive(1); arrive(3); arrive(7, 'both', 600);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 100 });
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    schedule(3, 1);
+    await player.core.collect();
+    await seconds(60);
+    expect(started()).toEqual([]);
+    expect(player.renderer.getCurrentLayoutId()).toBe(7);
+
+    await seconds(45);
+    expect(started().length).toBeGreaterThan(0);
+  });
 });
