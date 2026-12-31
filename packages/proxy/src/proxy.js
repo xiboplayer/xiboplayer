@@ -314,7 +314,16 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     if (ignored.length > 0) logConfig.warn('POST /config ignored keys:', ignored.join(', '));
 
     const { cmsUrl } = updates;
-    if (!cmsUrl && !updates.sync) return res.status(400).json({ error: 'cmsUrl or sync is required' });
+    const onDisk = configFilePath ? loadConfigFile(configFilePath).config : null;
+    if (!cmsUrl) {
+      // A part of the settings, for the CMS already configured: it cannot clear the address or the key
+      delete updates.cmsUrl;
+      if (!updates.cmsKey) delete updates.cmsKey;
+      const configured = currentPwaConfig?.cmsUrl || onDisk?.cmsUrl;
+      if (!updates.sync && !(configured && Object.keys(updates).length)) {
+        return res.status(400).json({ error: 'Nothing to save, or no CMS configured yet' });
+      }
+    }
 
     // The address may be new: the content of another CMS has its own folder
     const changed = { ...(currentPwaConfig || {}), ...updates };
@@ -324,9 +333,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     // The file first. If it cannot be written, nothing else changes: the page that asked keeps its CMS,
     // so this server must keep it too, or the player could reach neither.
     // Merged with the file: keys that came from the shell's defaults (e.g. controls, logLevel) are
-    // kept even if they were never in the file.
+    // kept even if they were never in the file. What the file says is newer than what was read at start.
     if (configFilePath) {
-      const merged = { ...loadConfigFile(configFilePath).config, ...changed };
+      const merged = { ...changed, ...onDisk, ...updates };
+      if (newCmsId) merged.cmsId = newCmsId;
       if (merged.cmsUrl) {
         try {
           writeConfigFile(configFilePath, merged);

@@ -276,6 +276,77 @@ describe('POST /config — runtime config updates', () => {
     expect(saved.displayName).toBe('Existing Display');  // preserved
     expect(saved.apiClientId).toBe('new-client');   // added
   });
+
+  describe('partial updates', () => {
+    const stored = { cmsUrl: 'https://test.com', cmsKey: 'stored-key', hardwareKey: 'hw', displayName: 'Lobby' };
+    // What setup.html sends once the CMS has accepted the API client
+    const credentials = { apiClientId: 'client-abc', apiClientSecret: 'secret-xyz' };
+    let configFile;
+    let logged;
+
+    /** An app whose shell read `inMemory` at its start, while config.json now holds `onDisk`. */
+    function start({ inMemory = stored, onDisk = stored } = {}) {
+      const dir = fs.mkdtempSync(path.join(configDir, 'partial-'));
+      fs.writeFileSync(path.join(dir, 'index.html'), '<html><head></head></html>');
+      configFile = path.join(dir, 'config.json');
+      if (onDisk) fs.writeFileSync(configFile, JSON.stringify(onDisk));
+      logged = [];
+      return createProxyApp({
+        pwaPath: dir, appVersion: '0.0.0-test', pwaConfig: inMemory, configFilePath: configFile,
+        onLog: ({ args }) => logged.push(args.join(' ')),
+      });
+    }
+    const saved = () => JSON.parse(fs.readFileSync(configFile, 'utf8'));
+
+    it('saves the API credentials that the setup page sends on their own', async () => {
+      const app = start();
+      const res = await jsonRequest(app, 'POST', '/config', credentials);
+      expect(res.status).toBe(200);
+      expect(saved()).toEqual({ ...stored, ...credentials });
+      expect((await request(app, 'GET', '/player/')).body).toContain('"apiClientId":"client-abc"');
+
+      expect(logged.join('\n')).toContain('apiClientSecret');
+      expect(logged.join('\n')).not.toMatch(/client-abc|secret-xyz|stored-key/);
+    });
+
+    it('saves them when only config.json knows the CMS', async () => {
+      const app = start({ inMemory: { displayName: 'Lobby' } });
+      expect((await jsonRequest(app, 'POST', '/config', credentials)).status).toBe(200);
+      expect(saved()).toEqual({ ...stored, ...credentials });
+    });
+
+    it.each([
+      ['credentials', { ...credentials, cmsUrl: '', cmsKey: '' }],
+      ['credentials and null', { ...credentials, cmsUrl: null, cmsKey: null }],
+      ['sync', { sync: { syncGroupId: 1 }, cmsUrl: '', cmsKey: '' }],
+    ])('keeps the address and the key when they come empty with %s', async (_name, update) => {
+      const app = start();
+      expect((await jsonRequest(app, 'POST', '/config', update)).status).toBe(200);
+      expect(saved()).toMatchObject({ cmsUrl: stored.cmsUrl, cmsKey: stored.cmsKey });
+      const page = (await request(app, 'GET', '/player/')).body;
+      expect(page).toContain('"cmsUrl":"https://test.com"');
+      expect(page).toContain('"cmsKey":"stored-key"');
+    });
+
+    it.each([['credentials', credentials], ['sync', { sync: { syncGroupId: 1 } }]])('keeps an address and a key written to config.json after the start (%s)', async (_name, update) => {
+      const edited = { ...stored, cmsUrl: 'https://edited.example', cmsKey: 'edited-key' };
+      const app = start({ onDisk: edited });
+      expect((await jsonRequest(app, 'POST', '/config', update)).status).toBe(200);
+      expect(saved()).toEqual({ ...edited, ...update });
+    });
+
+    it('refuses them while no CMS is known', async () => {
+      const app = start({ inMemory: null, onDisk: null });
+      expect((await jsonRequest(app, 'POST', '/config', credentials)).status).toBe(400);
+      expect(fs.existsSync(configFile)).toBe(false);
+    });
+
+    it('refuses an update without any setting', async () => {
+      const app = start();
+      expect((await jsonRequest(app, 'POST', '/config', { cmsUrl: '', other: 1 })).status).toBe(400);
+      expect(saved()).toEqual(stored);
+    });
+  });
 });
 
 describe('XMDS proxy forwarding', () => {
