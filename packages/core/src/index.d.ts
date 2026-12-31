@@ -51,7 +51,7 @@ export class PlayerCore {
   advanceToPreviousLayout(): void;
   setCurrentLayout(layoutId: number): void;
   clearCurrentLayout(): void;
-  clearPreparingLayout(): void;
+  clearPreparingLayout(layoutId: number): void;
   layoutNotReady(layoutId: number, playing: boolean): void;
   isPushedLayout(layoutId: number): boolean;
   getCurrentLayoutId(): number | null;

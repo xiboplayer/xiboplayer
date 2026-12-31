@@ -991,8 +991,8 @@ export class PlayerCore extends EventEmitter {
    * Clear the preparing-layout guard.
    * Called by platform layer when preparation is cancelled or skipped.
    */
-  clearPreparingLayout() {
-    this._preparingLayoutId = null;
+  clearPreparingLayout(layoutId) {
+    if (this._preparingLayoutId === layoutId) this._preparingLayoutId = null;
   }
 
   /** Was this layout pushed to the screen in place of the schedule (XMR changeLayout)? */

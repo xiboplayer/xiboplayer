@@ -301,4 +301,59 @@ describe('Rotation', () => {
     expect(layouts).toHaveLength(7);
     expect(layouts).not.toContain(2);
   });
+
+  it.each([
+    ['cannot be read', 'unreadable'],
+    ['is broken', '<layout'],
+  ])('goes on when the description of a layout %s', async (_, description) => {
+    arrive(1); arrive(2); arrive(3);
+    fake.files.set(`${store}/layouts/2`, description);
+    await start(1, 2, 3);
+    const reportFault = vi.spyOn(player, 'reportFault');
+    await seconds(30);
+    expect(started()).toEqual([1, 3, 1, 3]);
+    expect(reportFault).toHaveBeenCalledWith('LAYOUT_LOAD_FAILED', expect.any(String), { layoutId: 2 });
+
+    arrive(2); // repaired
+    await seconds(30);
+    expect(started()).toContain(2);
+  });
+
+  it('tries the only layout again after it failed to load', async () => {
+    arrive(2);
+    fake.files.set(`${store}/layouts/2`, 'unreadable');
+    await start(2);
+    await seconds(20);
+    expect(started()).toEqual([]);
+
+    arrive(2);
+    await seconds(10);
+    expect(started()).toEqual([2]);
+  });
+
+  it('goes on when a pushed layout fails to load', async () => {
+    arrive(1); arrive(3);
+    fake.files.set(`${store}/layouts/7`, 'unreadable');
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(20);
+    expect(started()).toEqual([1, 3, 1]);
+  });
+
+  it('starts no other layout while the next one is being prepared', async () => {
+    arrive(1); arrive(2); arrive(3, 'layout'); arrive(4);
+    await start(1, 2, 4, 3);
+    await seconds(8);
+    expect(started()).toEqual([1]);
+
+    fake.slow = 5;
+    await seconds(2);
+    fake.slow = 0;
+    player.core.emit('check-pending-layout', 3);
+    await seconds(1);
+    schedule(1, 2, 4, 3);
+    await player.core.collect();
+    await seconds(5);
+    expect(started()).toEqual([2]);
+  });
 });

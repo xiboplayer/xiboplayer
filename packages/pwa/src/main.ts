@@ -2288,7 +2288,7 @@ export class PwaPlayer {
     // restarts timer and widget cycling.
     if (this.renderer.getCurrentLayoutId() === layoutId) {
       log.debug(`Layout ${layoutId} replay`);
-      this.core.clearPreparingLayout();
+      this.core.clearPreparingLayout(layoutId);
       if (await this.layoutRenewal.renew(layoutId)) return true;
       // Renderer's same-layout replay path reuses existing DOM — XLF not re-parsed
       await this.renderer.renderLayout('', layoutId);
@@ -2347,7 +2347,7 @@ export class PwaPlayer {
       }
 
       // Preload layout into pool (hidden). Caller decides when to show.
-      await this.renderer.preloadLayout(xlfXml, layoutId);
+      if (!await this.renderer.preloadLayout(xlfXml, layoutId)) throw new Error('its description is not valid');
 
       // Clear pending status — layout prepared successfully, all media cached.
       // Without this, pendingLayouts keeps the layout marked as ⚠ missing
@@ -2357,6 +2357,7 @@ export class PwaPlayer {
       log.info(`Layout ${layoutId} ready`);
 
     } catch (error: any) {
+      ready = false; // The others go on
       log.error('Failed to prepare layout:', layoutId, error);
       this.updateStatus(`Failed to load layout ${layoutId}`, 'error');
 
@@ -2366,7 +2367,7 @@ export class PwaPlayer {
       });
     } finally {
       this.preparingLayoutId = null;
-      this.core.clearPreparingLayout();
+      this.core.clearPreparingLayout(layoutId); // not the mark of another layout
 
       // If another check-pending-layout arrived while we were preparing,
       // retry after a short delay to let the ContentStore settle.
