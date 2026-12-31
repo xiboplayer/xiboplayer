@@ -25,7 +25,8 @@ import { readNewCmsAddress } from './cms-transfer.js';
 import { ContentStore } from './content-store.js';
 import { openStream, readText, rewritePlaylist, streamType } from './stream-fetch.js';
 import { attachSyncRelay } from './sync-relay.js';
-import { getLanIp, advertiseSyncService, discoverSyncLead } from './discovery.js';
+import { getLanIp, discoverSyncLead } from './discovery.js';
+import { createAnnouncement, createSyncLead } from './sync-lead.js';
 import { getHardwareConfig } from './hardware.js';
 import { commandLabel, normalizeCommand, parseCommand, parseHttpCommand, readCommands, readLayoutCommands, readStart } from './commands.js';
 import { loadConfigFile, writeConfigFile } from './config-file.js';
@@ -243,9 +244,11 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
  * @param {string} [options.dataDir] — absolute path to data directory (for ContentStore storage)
  * @param {number} [options.downloadIdleMs=30000] — give up a download after this long without data
  * @param {function} [options.onLog] — log sink for cross-process forwarding; receives ({ level, name, args })
+ * @param {object} [options.announcement] — the player's announcement as sync lead (createAnnouncement)
+ * @param {function} [options.onConfigChange] — called with the new configuration after POST /config stored it
  * @returns {import('express').Express}
  */
-export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false, downloadIdleMs = 30000 } = {}) {
+export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands = false, downloadIdleMs = 30000, announcement = createAnnouncement(), onConfigChange } = {}) {
   const app = express();
 
   // Server-side JWT token for v2 API requests.
@@ -298,6 +301,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   app.use(express.text({ type: 'application/xml', limit: '50mb' }));
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+  // The sync role is part of the configuration. "close" also comes when the page did not wait for the answer.
+  app.post('/config', (_req, res, next) => {
+    res.on('close', () => { if (res.statusCode === 200) onConfigChange?.(currentPwaConfig); });
+    next();
+  });
 
   // Make pwaConfig updatable (POST /config can change it at runtime)
   let currentPwaConfig = pwaConfig ? { ...pwaConfig } : null;
@@ -383,7 +392,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const { syncGroupId } = req.query;
     if (!syncGroupId) return res.status(400).json({ error: 'syncGroupId is required' });
 
-    const result = await discoverSyncLead({ syncGroupId: String(syncGroupId), timeout: 10000 });
+    // The page only asks as a follower. Browsers send this header, so a look from the command line changes nothing
+    if (req.headers['sec-fetch-site']) announcement.stop();
+
+    const result = await discoverSyncLead({ syncGroupId: String(syncGroupId), cmsUrl: currentPwaConfig?.cmsUrl, timeout: 10000 });
     if (result) {
       res.json(result);
     } else {
@@ -392,20 +404,12 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   });
 
   // ─── POST /system/advertise-sync — start mDNS advertisement at runtime ────
-  let currentAdvert = null;
   app.post('/system/advertise-sync', express.json(), (req, res) => {
     const { syncGroupId, port, displayId } = req.body || {};
     if (!syncGroupId) return res.status(400).json({ error: 'syncGroupId is required' });
 
-    // Stop previous advertisement if any
-    if (currentAdvert) {
-      currentAdvert.stop();
-      currentAdvert = null;
-    }
-
     const advertPort = port || 8765;
-    currentAdvert = advertiseSyncService({ port: advertPort, syncGroupId: String(syncGroupId), displayId: displayId || 'unknown' });
-    logServer.info(`mDNS: advertising sync group ${syncGroupId} on port ${advertPort} (runtime)`);
+    announcement.start({ port: advertPort, syncGroupId, displayId, cmsUrl: currentPwaConfig?.cmsUrl });
     res.json({ ok: true, syncGroupId, port: advertPort });
   });
 
@@ -1570,7 +1574,14 @@ export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath,
   // Certificates are checked unless config.json (or the shell) says otherwise
   relaxSslCerts ??= !!configFilePath && loadConfigFile(configFilePath).config?.relaxSslCerts === true;
   if (relaxSslCerts) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-  const app = createProxyApp({ pwaPath, appVersion, pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands });
+  const announcement = createAnnouncement();
+  let syncLead;
+  let secret = syncSecret;
+  const onConfigChange = (config) => {
+    secret = config.sync?.cmsKey || config.cmsKey;
+    syncLead?.follow(config, secret);
+  };
+  const app = createProxyApp({ pwaPath, appVersion, pwaConfig, configFilePath, dataDir, onLog, icHandler, allowShellCommands, announcement, onConfigChange });
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
     logServer.warn('CMS certificates are NOT checked: a self-signed or invalid certificate is accepted (relaxSslCerts)');
   }
@@ -1583,15 +1594,12 @@ export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath,
       logServer.info('READY');
 
       // Attach WebSocket sync relay (lightweight — no cost when unused)
-      attachSyncRelay(server, { secret: syncSecret });
+      attachSyncRelay(server, { secret: () => secret });
 
-      // Advertise sync relay via mDNS if this is a lead
-      if (isLead && syncGroupId) {
-        advertiseSyncService({ port, syncGroupId: String(syncGroupId), displayId: displayId || 'unknown' });
-        logServer.info(`mDNS: advertising sync group ${syncGroupId} on port ${port}`);
-      }
-
-      resolve({ server, port });
+      // The role at start; the CMS can change it at any time
+      syncLead = createSyncLead(server, announcement);
+      syncLead.follow({ ...pwaConfig, hardwareKey: displayId, sync: { ...pwaConfig?.sync, isLead, syncGroupId } }, secret)
+        .then(() => resolve({ server, port }));
     });
 
     server.on('error', (err) => {

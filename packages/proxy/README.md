@@ -66,7 +66,7 @@ Creates the app and starts listening. Returns `Promise<{ server, port }>`.
 | `pwaPath` | `string` | (required) | Absolute path to PWA dist directory |
 | `appVersion` | `string` | `'0.0.0'` | Version for User-Agent header |
 | `syncGroupId` | `string` | — | Sync group ID for mDNS advertisement (lead only) |
-| `isLead` | `boolean` | — | Whether to advertise via mDNS on startup |
+| `isLead` | `boolean` | — | Whether this player starts as the lead: relay open to the network, advertised via mDNS. Later sync settings (`POST /config`) replace it |
 | `displayId` | `string` | — | Display hardware key for mDNS TXT record |
 | `syncSecret` | `string` | — | Shared secret for WebSocket relay auth |
 
@@ -85,7 +85,7 @@ Creates the app and starts listening. Returns `Promise<{ server, port }>`.
 | Route | Method | Description |
 |-------|--------|-------------|
 | `/system/lan-ip` | GET | Returns `{ ip }` — machine's LAN IPv4 address |
-| `/system/discover-lead` | GET | mDNS browse for sync lead. Query: `syncGroupId`. Returns `{ host, port }` or 404 |
+| `/system/discover-lead` | GET | mDNS browse for the lead of that group of the configured CMS. Query: `syncGroupId`. Returns `{ host, port }` or 404 |
 | `/system/advertise-sync` | POST | Start mDNS advertisement. Body: `{ syncGroupId, port, displayId }` |
 
 ### ContentStore Routes

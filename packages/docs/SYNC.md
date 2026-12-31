@@ -45,15 +45,23 @@ Starting in v0.7.1, followers discover the lead automatically via mDNS — no ma
 
 ### How it works
 
-1. **Lead advertises** — when the proxy server starts with `isLead: true`, it publishes an mDNS service:
+1. **Lead advertises** — as long as the CMS makes this screen the lead, the proxy server publishes an mDNS service:
    - Service type: `_xibo-sync._tcp`
-   - Service name: `xibo-sync-{syncGroupId}`
-   - TXT record: `{ syncGroupId, displayId }`
-   - Port: the server's HTTP port (same port as the WebSocket relay)
+   - Service name: `xibo-sync-{syncGroupId}-{random}`
+   - TXT record: `{ syncGroupId, displayId, cms }`, where `cms` is a hash of the CMS address (never of the CMS key)
+   - Port: the sync publisher port of the group, on which the lead's WebSocket relay is reachable from the network
 
-2. **Follower discovers** — on each collection cycle, the PWA calls `GET /system/discover-lead?syncGroupId=X`. The proxy server browses for `_xibo-sync._tcp`, matches the syncGroupId in the TXT record, and returns `{ host, port }`.
+2. **Follower discovers** — on each collection cycle, the PWA calls `GET /system/discover-lead?syncGroupId=X`. The proxy server browses for `_xibo-sync._tcp`, matches both the syncGroupId and the CMS in the TXT record, and returns `{ host, port }`. Two walls of different CMSs can therefore have the same group number on one network. Configure all screens of a wall with the same CMS address.
 
 3. **Fallback** — if mDNS discovery times out (10s), the follower falls back to the CMS-provided IP (existing behavior). The feature is purely additive.
+
+### Another lead
+
+When the CMS makes another screen the lead, no player has to restart: the new lead opens its relay to the network and advertises it, and the former lead stops both.
+
+### Updating a wall
+
+Leads of an older version do not say of which CMS they are. A newer follower joins such a lead only when no lead of its own CMS answers within 10 seconds, so the screens of a wall can be updated in any order. Older followers still find a newer lead.
 
 ### LAN IP Detection
 
@@ -204,7 +212,7 @@ Only the lead needs `choreography`, `staggerMs`, `gridCols`, and `gridRows` — 
 
 In v0.7.1+, the lead advertises its relay via mDNS (`_xibo-sync._tcp`) and followers discover it automatically. You do **not** need to:
 - Set the lead's LAN IP in CMS display settings
-- Configure `listenAddress` in config.json (the lead binds to `0.0.0.0` automatically)
+- Configure `listenAddress` in config.json (the lead opens its relay to the network automatically)
 - Worry about DHCP changing the lead's IP
 
 The CMS-provided IP is used only as a fallback if mDNS discovery fails (e.g., players on different subnets).
@@ -344,14 +352,15 @@ wave-down:            diagonal-br:          simultaneous:
 ## Troubleshooting
 
 ### Followers can't connect to relay
-- Check lead binds to `0.0.0.0` (not localhost) — needs `sync.isLead: true` in config
+- Check lead logs for `Relay open to the network on port Y` — needs `sync.isLead: true` and a CMS key in config (a server that listens on `0.0.0.0` at that port already does not log this)
 - Check lead's LAN IP is set in CMS display settings
 - Check firewall allows WebSocket connections on the publisher port
-- Verify `ss -tlnp | grep 8765` shows `0.0.0.0` on the lead
+- Verify `ss -tlnp | grep 8765` shows `0.0.0.0` or the LAN address on the lead
 
 ### mDNS discovery not working
 - Verify lead and followers are on the same subnet
 - Check lead logs for `mDNS: advertising sync group X on port Y`
+- Check follower logs for `Sync group X: not joined, lead of another CMS`: the lead that was found belongs to another CMS, or its config has another address of the same CMS
 - Test discovery: `curl http://localhost:<follower-port>/system/discover-lead?syncGroupId=X`
 - If mDNS fails, the CMS-provided IP is used as fallback — check CMS display settings
 - UDP port 5353 must not be blocked between players

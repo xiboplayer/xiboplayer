@@ -39,10 +39,12 @@ function isLocalPage(origin) {
  *
  * @param {import('http').Server} server — the HTTP server from Express
  * @param {Object} [options]
- * @param {string} [options.secret] — when set, join messages must include a matching token
+ * @param {string | (() => string | undefined)} [options.secret] — when set, join messages must include a
+ *   matching token; a function when it can change while the relay runs
  * @returns {WebSocketServer} the wss instance (for testing / inspection)
  */
-export function attachSyncRelay(server, { secret } = {}) {
+export function attachSyncRelay(server, { secret: secretOption } = {}) {
+  const currentSecret = typeof secretOption === 'function' ? secretOption : () => secretOption;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
   // Group isolation: Map<groupName, Set<WebSocket>>
@@ -51,7 +53,7 @@ export function attachSyncRelay(server, { secret } = {}) {
   // Handle HTTP→WebSocket upgrade on /sync path only
   server.on('upgrade', (req, socket, head) => {
     // Not new URL(): it throws on addresses such as "//"
-    if (req.url.split('?')[0] === '/sync' && (secret || isLocalPage(req.headers.origin))) {
+    if (req.url.split('?')[0] === '/sync' && (currentSecret() || isLocalPage(req.headers.origin))) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
@@ -82,6 +84,7 @@ export function attachSyncRelay(server, { secret } = {}) {
         return; // Ignore non-JSON
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const secret = currentSecret();
 
       // Handle join: client declares its sync group and optional topology
       if (parsed.type === 'join') {
