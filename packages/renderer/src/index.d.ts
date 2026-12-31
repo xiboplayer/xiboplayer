@@ -99,6 +99,7 @@ export class RendererLite {
   updateLayoutDuration(): void;
   checkLayoutComplete(): void;
   hasActiveLayoutTimer(): boolean;
+  isLayoutPlaying(): boolean;
 
   cleanup(): void;
 }

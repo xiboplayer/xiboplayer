@@ -4457,6 +4457,15 @@ export class RendererLite {
   }
 
   /**
+   * Is a layout playing? At its end it stays on the screen until the next one
+   * is shown, but it does not play any more.
+   * @returns {boolean}
+   */
+  isLayoutPlaying() {
+    return this.currentLayoutId !== null && !this.layoutEndEmitted;
+  }
+
+  /**
    * Check if all regions have completed one full cycle
    * This is informational only - layout timer is authoritative
    */
