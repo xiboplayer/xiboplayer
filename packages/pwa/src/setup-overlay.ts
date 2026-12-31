@@ -15,6 +15,25 @@ import { createLogger, config } from '@xiboplayer/utils';
 
 const log = createLogger('SetupOverlay');
 
+/** Card and logo as in setup.html */
+export const CARD_STYLE = `
+  background: #2A2A2A;
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  padding: 48px;
+  max-width: 480px;
+  width: 90vw;
+  color: #E0E0E0;
+`;
+export const LOGO_HTML = `
+  <div style="text-align: center; margin-bottom: 32px;">
+    <div style="font-size: 36px; font-weight: 700; color: #fff; letter-spacing: -0.5px;">
+      <span style="color: #0097D8;">xibo</span>player
+    </div>
+    <div style="font-size: 14px; color: #888; margin-top: 4px;">Open source digital signage</div>
+  </div>
+`;
+
 /** Whether a collection failed because the CMS does not know, or accept, this display */
 export function isDisplayRejected(error: any): boolean {
   const msg = error?.message || String(error);
@@ -56,6 +75,12 @@ export class SetupOverlay {
       this.iframe.style.display = 'none';
     }
     log.info('[SetupOverlay] Closed');
+  }
+
+  /** Close it, unless somebody is changing the settings. Returns whether it is closed */
+  hideGate(): boolean {
+    if (this.gateCard?.style.display !== 'none') this.hide();
+    return !this.visible;
   }
 
   toggle() {
@@ -140,22 +165,9 @@ export class SetupOverlay {
 
     // ── Gate card (matches setup.html .container) ──
     this.gateCard = document.createElement('div');
-    this.gateCard.style.cssText = `
-      background: #2A2A2A;
-      border-radius: 16px;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-      padding: 48px;
-      max-width: 480px;
-      width: 90vw;
-      color: #E0E0E0;
-    `;
+    this.gateCard.style.cssText = CARD_STYLE;
     this.gateCard.innerHTML = `
-      <div style="text-align: center; margin-bottom: 32px;">
-        <div style="font-size: 36px; font-weight: 700; color: #fff; letter-spacing: -0.5px;">
-          <span style="color: #0097D8;">xibo</span>player
-        </div>
-        <div style="font-size: 14px; color: #888; margin-top: 4px;">Open source digital signage</div>
-      </div>
+      ${LOGO_HTML}
       <div style="font-size: 18px; font-weight: 600; color: #fff; margin-bottom: 8px; text-align: center;">
         Reconfigure Display
       </div>

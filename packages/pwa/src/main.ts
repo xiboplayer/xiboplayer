@@ -25,6 +25,7 @@ import { limitScreenshot } from './screenshot-size.js';
 import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { OverlayManager } from './overlays.js';
 import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
+import { PlayerNotice } from './player-notice.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 import { LayoutRenewal } from './layout-renewal.js';
 import { VideoRecovery, type VideoError } from './video-recovery.js';
@@ -83,6 +84,10 @@ export class PwaPlayer {
   private timelineOverlay: TimelineOverlay | null = null;
   private setupOverlay: SetupOverlay | null = null;
   private _displayRejected = false; // the CMS refused this display and the setup screen was opened
+  private readonly notice = new PlayerNotice(); // why the screen is empty
+  private _awaitingApproval = false; // registered, but not authorized in the CMS yet
+  private _failedCollections = 0; // in a row
+  private _hasPlayed = false; // since the start
   private statsCollector: any = null;
   private logReporter: any = null;
   private faults = new FaultList();
@@ -668,6 +673,7 @@ export class PwaPlayer {
 
     // Collection events
     this.core.on(E.COLLECTION_START, () => {
+      this._awaitingApproval = false;
       this.updateStatus('Collecting data from CMS...');
     });
 
@@ -686,6 +692,7 @@ export class PwaPlayer {
     });
 
     this.core.on(E.REGISTER_COMPLETE, (regResult: any) => {
+      this._awaitingApproval = regResult.code === 'WAITING' || regResult.code === 'ADDED';
       cmsTransfer.check(regResult.settings);
 
       const displayName = this.displaySettings?.getDisplayName() || regResult.displayName || config.hardwareKey;
@@ -797,7 +804,11 @@ export class PwaPlayer {
     });
 
     this.core.on(E.COLLECTION_COMPLETE, () => {
-      if (!this.core.isInOfflineMode()) this.faults.clear('COLLECTION_FAILED');
+      if (!this.core.isInOfflineMode()) {
+        this.faults.clear('COLLECTION_FAILED');
+        this._failedCollections = 0;
+        this.notice.hide();
+      }
 
       // Accepted again in the CMS: close the setup screen that the rejection opened
       if (this._displayRejected && !this.core.isInOfflineMode()) {
@@ -819,6 +830,14 @@ export class PwaPlayer {
 
     this.core.on(E.COLLECTION_ERROR, async (error: any) => {
       this.updateStatus(`Collection error: ${error}`, 'error');
+      this._failedCollections++;
+      this.showWhyEmpty(error);
+
+      if (this._awaitingApproval) {
+        log.warn('Display waits to be authorized in the CMS');
+        if (this._displayRejected && this.setupOverlay?.hideGate()) this._displayRejected = false;
+        return;
+      }
 
       // Display not found / not authorized — show setup screen so user can re-register
       if (isDisplayRejected(error)) {
@@ -871,6 +890,7 @@ export class PwaPlayer {
 
     // Proof of play
     this.renderer.on('overlayStart', (layoutId: number, layout: any) => {
+      this.contentStarted();
       if (layout?.enableStat === false) return;
       this.statsCollector?.startLayout(layoutId, this._overlayScheduleIds.get(layoutId) ?? 0)
         .catch((err: any) => log.error('Failed to start overlay stat:', err));
@@ -1970,11 +1990,31 @@ export class PwaPlayer {
     log.info('Downloads active:', downloadManager.running, ', queued:', downloadManager.queued);
   }
 
+  private contentStarted() {
+    this._hasPlayed = true;
+    this.notice.hide();
+  }
+
+  /** After a failed collection: say on the screen why nothing plays, never over content */
+  private showWhyEmpty(error: any) {
+    if (this._hasPlayed) return;
+    const hasStoredSchedule = this.core.hasCachedData();
+    // What is stored starts after the first failure
+    if (hasStoredSchedule && this._failedCollections < 2) return;
+
+    if (this._awaitingApproval) {
+      this.notice.showWaiting(config.displayName || config.hardwareKey, config.cmsUrl);
+    } else if (!hasStoredSchedule || this.core.getPendingLayouts().length > 0) { // else nothing is scheduled now
+      this.notice.showProblem(config.cmsUrl, String(error?.message || error).slice(0, 300));
+    }
+  }
+
   /**
    * Setup renderer event handlers
    */
   private setupRendererEventHandlers() {
     this.renderer.on('layoutStart', (layoutId: number, _layout: any) => {
+      this.contentStarted();
       log.info('Layout started:', layoutId);
       this.updateStatus(`Playing layout ${layoutId}`);
 
