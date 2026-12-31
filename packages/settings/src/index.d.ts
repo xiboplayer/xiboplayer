@@ -22,6 +22,8 @@ export interface DisplaySettingsData {
   screenshotInterval: number;
   screenshotSize: number;
   maxConcurrentDownloads: number | null;
+  /** Show a changed layout at once, not when it starts again */
+  expireModifiedLayouts: boolean;
 }
 
 export class DisplaySettings {

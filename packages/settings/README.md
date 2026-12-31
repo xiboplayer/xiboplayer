@@ -95,6 +95,7 @@ settings.on('settings-applied', (allSettings, changedKeys) => {
 | `xmrWebSocketAddress` | string | null | XMR WebSocket URL |
 | `xmrCmsKey` | string | null | XMR authentication key |
 | `notifyCurrentLayout` | boolean | true | Tell the CMS about every layout change (`sendCurrentLayoutAsStatusUpdate`) |
+| `expireModifiedLayouts` | boolean | false | Show a changed layout as soon as its files are here, not when it starts again |
 | `preventSleep` | boolean | true | Keep screen awake |
 | `enableMouse` | boolean | null | Show the mouse pointer (null: the player decides) |
 | `screenshotInterval` | number | 120 | Seconds between screenshots |

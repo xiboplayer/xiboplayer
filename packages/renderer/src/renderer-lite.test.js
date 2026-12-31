@@ -1471,6 +1471,254 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('Layout changed in the CMS under the same number', () => {
+    // The CMS keeps the layout number when only a playlist inside it changes
+    const xlf = (...files) => `
+      <layout width="1920" height="1080" bgcolor="#000000">
+        <region id="r1" width="1920" height="1080" top="0" left="0">
+          ${files.map((file, i) => `
+          <media id="${file}-${i}" type="image" duration="10" fileId="${file}">
+            <options><uri>${file}.png</uri></options>
+          </media>`).join('')}
+        </region>
+      </layout>`;
+
+    const shown = () => [...renderer.regions.values()]
+      .flatMap((region) => region.widgets.map((widget) => widget.fileId));
+    const onPage = (file) => [...container.querySelectorAll('img')]
+      .filter((img) => (img.src || img.dataset.src || '').includes(`${file}.png`)).length;
+    const wrappers = () => container.querySelectorAll('.renderer-lite-preload-wrapper').length;
+
+    let events;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      events = [];
+      renderer.on('layoutStart', (id) => events.push(['start', id]));
+      renderer.on('layoutEnd', (id, info) => events.push(info ? ['end', id, info] : ['end', id]));
+    });
+    afterEach(() => vi.useRealTimers());
+
+    const preloadAndShow = async (text, id) => {
+      await renderer.preloadLayout(text, id);
+      renderer.showLayout(id);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it('shows the new content of a layout that was rendered directly', async () => {
+      await renderer.renderLayout(xlf('old'), 176);
+      await renderer.renderLayout(xlf('new'), 176);
+
+      expect(renderer.currentLayoutId).toBe(176);
+      expect(shown()).toEqual(['new']);
+      expect(onPage('new')).toBe(1);
+      expect(onPage('old')).toBe(0);
+    });
+
+    it('shows the new content of a layout that came from the pool, and removes the old one', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      await renderer.renderLayout(xlf('new', 'more'), 176);
+
+      expect(shown()).toEqual(['new', 'more']);
+      expect(onPage('old')).toBe(0);
+      expect(wrappers()).toBe(1);
+      const wrapper = container.querySelector('.renderer-lite-preload-wrapper');
+      expect(wrapper.style.visibility).toBe('visible');
+      expect(renderer.layoutPool.hotLayoutId).toBe(176);
+      expect(renderer.layoutPool.get(176).container).toBe(wrapper);
+    });
+
+    it('can be changed again and again', async () => {
+      await preloadAndShow(xlf('a'), 176);
+      for (const file of ['b', 'c', 'd']) {
+        await renderer.renderLayout(xlf(file), 176);
+        expect(shown()).toEqual([file]);
+        expect(wrappers()).toBe(1);
+        expect(renderer.layoutPool.size).toBe(1);
+      }
+    });
+
+    it('keeps the old content on the screen until the new one is ready', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      const create = renderer.createWidgetElement.bind(renderer);
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      vi.spyOn(renderer, 'createWidgetElement').mockImplementation(async (...args) => {
+        await gate;
+        return create(...args);
+      });
+
+      const change = renderer.renderLayout(xlf('new'), 176);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual(['old']);
+      expect(onPage('old')).toBe(1);
+
+      release();
+      await change;
+      expect(shown()).toEqual(['new']);
+    });
+
+    it('ends the old version once and says that it was replaced, when cut while playing', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      events.length = 0;
+      await renderer.renderLayout(xlf('new'), 176);
+
+      expect(events).toEqual([['end', 176, { replaced: true }], ['start', 176]]);
+    });
+
+    it('does not end the old version again when its time was already over', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      renderer.layoutEndEmitted = true; // what the layout timer does
+      events.length = 0;
+      await renderer.renderLayout(xlf('new'), 176);
+
+      expect(events).toEqual([['start', 176]]);
+    });
+
+    it('plays the new version for its own duration', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      await renderer.renderLayout(xlf('new', 'more', 'last'), 176);
+      container.querySelectorAll('img').forEach((img) => img.dispatchEvent(new Event('load')));
+      expect(renderer.currentLayout.duration).toBe(30);
+
+      events.length = 0;
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(events).toEqual([]);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(events).toEqual([['end', 176]]);
+    });
+
+    it('goes on with the other layout of the pool still loaded', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      await renderer.preloadLayout(xlf('other'), 200);
+      await renderer.renderLayout(xlf('new'), 176);
+
+      expect(renderer.hasPreloadedLayout(200)).toBe(true);
+      expect(shown()).toEqual(['new']);
+    });
+
+    it('keeps playing the old version when the new one cannot be built', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      const parse = renderer.parseXlf.bind(renderer);
+      vi.spyOn(renderer, 'parseXlf').mockImplementation((text) => {
+        if (text.includes('broken')) throw new Error('bad XLF');
+        return parse(text);
+      });
+      events.length = 0;
+      await renderer.renderLayout(xlf('broken'), 176);
+
+      expect(shown()).toEqual(['old']);
+      expect(events).toEqual([['start', 176]]); // played again
+    });
+
+    it('leaves the new version ready when the layout was left while it was being built', async () => {
+      await preloadAndShow(xlf('old'), 176);
+      const change = renderer.renderLayout(xlf('new'), 176);
+      renderer.stopCurrentLayout();
+      await change;
+
+      expect(renderer.currentLayoutId).toBeNull();
+      expect(renderer.hasPreloadedLayout(176, xlf('new'))).toBe(true);
+      renderer.showLayout(176);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual(['new']);
+      expect(wrappers()).toBe(1);
+    });
+
+    it.each([['the same text', xlf('old')], ['no text', '']])('plays the same elements again with %s', async (_, text) => {
+      await preloadAndShow(xlf('old'), 176);
+      const element = renderer.regions.get('r1').widgetElements.get('old-0');
+      await renderer.renderLayout(text, 176);
+
+      expect(renderer.regions.get('r1').widgetElements.get('old-0')).toBe(element);
+      expect(wrappers()).toBe(1);
+    });
+
+    it('knows whether the playing layout is of another text', async () => {
+      await preloadAndShow(xlf('old'), 176);
+
+      expect(renderer.isLayoutChanged(176, xlf('new'))).toBe(true);
+      expect(renderer.isLayoutChanged(176, xlf('old'))).toBe(false);
+      expect(renderer.isLayoutChanged(176, '')).toBe(false);
+      expect(renderer.isLayoutChanged(200, xlf('new'))).toBe(false);
+    });
+
+    it('does not take a loaded layout of another text as ready', async () => {
+      await renderer.preloadLayout(xlf('old'), 176);
+
+      expect(renderer.hasPreloadedLayout(176)).toBe(true);
+      expect(renderer.hasPreloadedLayout(176, xlf('old'))).toBe(true);
+      expect(renderer.hasPreloadedLayout(176, xlf('new'))).toBe(false);
+    });
+
+    it('loads a waiting layout again when its text changed', async () => {
+      await renderer.preloadLayout(xlf('old'), 176);
+      await renderer.preloadLayout(xlf('new'), 176);
+      expect(wrappers()).toBe(1);
+
+      renderer.showLayout(176);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual(['new']);
+      expect(onPage('old')).toBe(0);
+    });
+
+    it('releases the files of the old version', async () => {
+      const revoke = vi.spyOn(URL, 'revokeObjectURL');
+      await preloadAndShow(xlf('old'), 176);
+      renderer.layoutPool.get(176).blobUrls.add('blob:old');
+      await renderer.renderLayout(xlf('new'), 176);
+
+      expect(revoke).toHaveBeenCalledWith('blob:old');
+    });
+
+    describe('while another layout is being built', () => {
+      const text = (...ids) => `
+        <layout width="1920" height="1080" bgcolor="#000000">
+          <region id="r1" width="1920" height="1080" top="0" left="0">
+            ${ids.map((id) => `<media id="${id}" type="text" duration="10"><options/><raw>${id}</raw></media>`).join('')}
+          </region>
+        </layout>`;
+      let revoke;
+      beforeEach(() => {
+        let n = 0;
+        vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:${++n}`);
+        revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+        renderer.options.getWidgetHtml = async (widget) => `<p>${widget.id}</p>`;
+      });
+      afterEach(() => vi.restoreAllMocks());
+
+      it('does not undo a change of layout', async () => {
+        await preloadAndShow(xlf('a'), 1);
+        await renderer.preloadLayout(xlf('b'), 2);
+        const preload = renderer.preloadLayout(text('c', 'd'), 3);
+        renderer.showLayout(2);
+        await preload;
+
+        expect(renderer.currentLayoutId).toBe(2);
+      });
+
+      it('keeps the files of the new version when the old one is stopped', async () => {
+        await renderer.renderLayout(xlf('old'), 176);
+        const change = renderer.renderLayout(text('c', 'd'), 176);
+        await Promise.resolve();
+        renderer.stopCurrentLayout();
+        await change;
+
+        expect([...renderer.layoutPool.get(176).blobUrls]).toEqual(['blob:1', 'blob:2']);
+        expect(revoke).not.toHaveBeenCalled();
+      });
+
+      it('keeps the files of the two layouts apart', async () => {
+        await preloadAndShow(xlf('old'), 176);
+        const preload = renderer.preloadLayout(text('a', 'b', 'c'), 200);
+        await renderer.renderLayout(text('d', 'e'), 176);
+        await preload;
+
+        expect(renderer.layoutPool.get(200).blobUrls.size).toBe(3);
+        expect(renderer.layoutPool.get(176).blobUrls.size).toBe(2);
+      });
+    });
+  });
+
   describe('Media URL construction via fileIdToSaveAs', () => {
     it('should construct media URLs using fileIdToSaveAs map', async () => {
       const fileIdToSaveAs = new Map([

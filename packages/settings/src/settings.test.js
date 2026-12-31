@@ -532,6 +532,22 @@ describe('DisplaySettings', () => {
       expect(settings.settings.collectInterval).toBe(900);
     });
 
+    it('should know whether a changed layout is shown at once', () => {
+      expect(settings.getSetting('expireModifiedLayouts')).toBe(false);
+
+      settings.applySettings({ expireModifiedLayouts: '1' });
+      expect(settings.getSetting('expireModifiedLayouts')).toBe(true);
+
+      settings.applySettings({ ExpireModifiedLayouts: 1 });
+      expect(settings.getSetting('expireModifiedLayouts')).toBe(true);
+
+      settings.applySettings({ expireModifiedLayouts: '0' });
+      expect(settings.getSetting('expireModifiedLayouts')).toBe(false);
+
+      settings.applySettings({});
+      expect(settings.getSetting('expireModifiedLayouts')).toBe(false);
+    });
+
     it('should handle SSP (ad space) settings', () => {
       settings.applySettings({ isAdspaceEnabled: '1' });
       expect(settings.settings.isSspEnabled).toBe(true);

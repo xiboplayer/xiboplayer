@@ -51,7 +51,10 @@ export class RendererLite {
   renderLayout(xlfXml: string, layoutId: number): Promise<void>;
   stopCurrentLayout(): void;
   preloadLayout(xlfXml: string, layoutId: number): Promise<boolean>;
-  hasPreloadedLayout(layoutId: number): boolean;
+  /** With the XLF: only when that version of the layout is the preloaded one */
+  hasPreloadedLayout(layoutId: number, xlfXml?: string): boolean;
+  /** Is this XLF a new version of the layout that is playing? */
+  isLayoutChanged(layoutId: number, xlfXml: string): boolean;
 
   // SMIL State Track B — runtime xp:state wiring (plan 240).
   setStateStore(store: {
