@@ -192,17 +192,19 @@ describe('Widgets that nobody sees', () => {
       expect(started).toEqual(['m7', 'm8', 'm7']);
     });
 
+    // The pages in the order in which people see them
     const pdfPages = () => {
       const pages = [];
+      let ready;
       const page = { drawn: () => {}, cancel: vi.fn() };
-      vi.spyOn(Object.getPrototypeOf(document.createElement('canvas')), 'getContext').mockReturnValue({ clearRect() {} });
+      vi.spyOn(Object.getPrototypeOf(document.createElement('canvas')), 'getContext').mockReturnValue({ clearRect() {}, drawImage: () => pages.push(ready) });
       window.pdfjsLib = { getDocument: () => ({ destroy: async () => {}, promise: Promise.resolve({
         numPages: 3,
         getPage: async (number) => ({
           getViewport: () => ({ width: 100, height: 100 }),
           render: () => {
-            pages.push(number);
-            return { promise: pages.slow ? new Promise((resolve) => { page.drawn = resolve; }) : Promise.resolve(), cancel: page.cancel };
+            const drawing = page.slow ? new Promise((resolve) => { page.drawn = resolve; }) : Promise.resolve();
+            return { promise: drawing.then(() => { ready = number; }), cancel: page.cancel };
           },
           cleanup() {},
         }),
@@ -261,15 +263,21 @@ describe('Widgets that nobody sees', () => {
       expect(pages).toEqual([2]);
     });
 
-    it('finishes the page of a PDF that is being drawn', async () => {
+    it('still shows the first page of a PDF that is being drawn', async () => {
       const { pages, page } = pdfPages();
-      await play(layoutOf([[media('m1', 'pdf', 30)]], 15));
-      pages.slow = true;
+      const xlf = layoutOf([[media('m1', 'pdf', 30)]], 15);
+      await play(xlf);
       await vi.advanceTimersByTimeAsync(20000);
+      pages.length = 0;
+      page.slow = true;
+      await renderer.renderLayout(xlf, 1);
+      await picturesLoadedAfter(0);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(pages).toEqual([]);
       expect(page.cancel).not.toHaveBeenCalled();
       page.drawn();
       await vi.advanceTimersByTimeAsync(90000);
-      expect(pages.slice(-2)).toEqual([1, 2]);
+      expect(pages).toEqual([1]);
     });
 
     it('starts a PDF again from its first page when it is played again', async () => {

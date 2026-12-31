@@ -1,6 +1,6 @@
 {
   "name": "@xiboplayer/player",
-  "version": "0.7.26",
+  "version": "0.7.27",
   "private": true,
   "description": "Meta package - installs all xiboplayer packages",
   "type": "module",
