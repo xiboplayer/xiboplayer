@@ -3511,7 +3511,12 @@ export class RendererLite {
     // Render PDF with multi-page cycling
     let loadingTask = null;
     try {
-      loadingTask = window.pdfjsLib.getDocument({ url: pdfUrl });
+      loadingTask = window.pdfjsLib.getDocument({
+        url: pdfUrl,
+        // Without a graphics card, the JPEGs that Chromium decodes with its
+        // ImageDecoder stay in memory (500 MB measured), also after cleanup().
+        isImageDecoderSupported: false,
+      });
       const pdf = await loadingTask.promise;
       const totalPages = pdf.numPages;
       const duration = widget.duration || 60;

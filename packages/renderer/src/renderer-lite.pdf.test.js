@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { RendererLite } from './renderer-lite.js';
@@ -134,6 +135,19 @@ describe('PDF widgets with the real PDF.js', () => {
 
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(loadingTask.destroyed).toBe(true);
+  });
+
+  it('keeps PDF.js from decoding pictures with the ImageDecoder of the browser', async () => {
+    // Without a graphics card, pictures decoded that way stay in memory: 500 MB
+    // measured, too much for a player with 2 GB. No unit test can see the memory.
+    const getDocument = vi.spyOn(window.pdfjsLib, 'getDocument');
+    await render('two-pages.pdf');
+    const [options] = getDocument.mock.calls[0];
+    getDocument.mockRestore();
+
+    expect(options.isImageDecoderSupported).toBe(false);
+    // PDF.js says nothing about an option it does not know: notice a new name.
+    expect(readFileSync(require.resolve('pdfjs-dist'), 'utf8')).toContain('src.isImageDecoderSupported');
   });
 
   it('leaves the region empty when the file cannot be read', async () => {
