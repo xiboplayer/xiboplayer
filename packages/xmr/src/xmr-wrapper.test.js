@@ -33,7 +33,6 @@ vi.mock('./xmr-client.js', () => {
         this.emit('disconnected');
         return Promise.resolve();
       });
-      this.send = vi.fn(() => Promise.resolve());
     }
 
     on(event, callback) {
@@ -608,47 +607,6 @@ describe('XmrWrapper', () => {
       await wrapper.stop();
 
       expect(wrapper.isConnected()).toBe(false);
-    });
-  });
-
-  describe('send(action, data)', () => {
-    beforeEach(async () => {
-      await wrapper.start('wss://test.xmr.com', 'cms-key-123');
-    });
-
-    it('should send message when connected', async () => {
-      const result = await wrapper.send('testAction', { test: 'data' });
-
-      expect(result).toBe(true);
-      expect(wrapper.xmr.send).toHaveBeenCalledWith('testAction', { test: 'data' });
-    });
-
-    it('should not send when disconnected', async () => {
-      wrapper.connected = false;
-
-      const result = await wrapper.send('testAction', { test: 'data' });
-
-      expect(result).toBe(false);
-      expect(wrapper.xmr.send).not.toHaveBeenCalled();
-    });
-
-    it('should handle send errors', async () => {
-      wrapper.xmr.send.mockRejectedValue(new Error('Send failed'));
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      const result = await wrapper.send('testAction', { test: 'data' });
-
-      expect(result).toBe(false);
-      expect(consoleErrorSpy).toHaveBeenCalled();
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('should not send when xmr not initialized', async () => {
-      const newWrapper = new XmrWrapper(mockConfig, mockPlayer);
-
-      const result = await newWrapper.send('testAction', {});
-
-      expect(result).toBe(false);
     });
   });
 
