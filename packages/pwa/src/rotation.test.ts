@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { PLAYER_API } from '@xiboplayer/utils';
 import { scheduleManager } from '@xiboplayer/schedule';
+import { SyncManager } from '@xiboplayer/sync';
 
 const fake = vi.hoisted(() => ({
   files: new Map<string, string>(), // what the content store holds
@@ -15,6 +16,7 @@ const fake = vi.hoisted(() => ({
   checkSchedule: 1,
   slow: 0, // seconds to read a file
   widget: null as (() => Promise<string>) | null, // what the CMS answers for the page of a widget
+  sync: undefined as object | undefined, // the group of displays that show the same
 }));
 
 vi.mock('@xiboplayer/cache', async (original) => ({
@@ -49,7 +51,7 @@ vi.mock('@xiboplayer/xmds', async (original) => ({
   ProtocolDetector: class {
     async detect() {
       const cms: any = {
-        registerDisplay: async () => ({ code: 'READY', settings: {}, checkRf: 'rf', checkSchedule: String(fake.checkSchedule) }),
+        registerDisplay: async () => ({ code: 'READY', settings: {}, checkRf: 'rf', checkSchedule: String(fake.checkSchedule), syncConfig: structuredClone(fake.sync) }),
         requiredFiles: async () => ({ files: [], purge: [] }),
         schedule: async () => structuredClone(fake.schedule),
         getResource: () => fake.widget!(),
@@ -166,6 +168,24 @@ describe('Rotation', () => {
     await start(1, 2);
     await seconds(30);
     expect(started()).toEqual([1, 1, 1, 1]);
+  });
+
+  it('ends the plays with the layout, and starts new ones when it plays again', async () => {
+    arrive(1); arrive(2, 'layout');
+    await start(1, 2);
+    const { renderer } = player, seen: string[] = [];
+    const begin = Date.now() - 1000;
+    for (const type of ['layoutStart', 'widgetStart', 'widgetEnd', 'layoutEnd']) {
+      renderer.on(type, () => seen.push(`${type} ${Math.round((Date.now() - begin) / 1000)}`));
+    }
+    await seconds(8);
+    fake.slow = 2; // the next layout is looked for in the store, and is not ready
+    await seconds(20);
+    const again = Number(seen[2]?.split(' ')[1]);
+    expect(again).toBeGreaterThan(10);
+    expect(seen.slice(0, 6)).toEqual([
+      'widgetEnd 10', 'layoutEnd 10', `layoutStart ${again}`, `widgetStart ${again}`, `widgetEnd ${again + 10}`, `layoutEnd ${again + 10}`,
+    ]);
   });
 
   it('starts with a layout that is ready when the first one is not', async () => {
@@ -761,5 +781,232 @@ describe('Rotation', () => {
     expect(frame.hasAttribute('srcdoc')).toBe(false);
     expect(frame.src).toContain(`${PLAYER_API}/widgets/5/1/51`);
     expect(started()).toEqual([5]);
+  });
+
+  describe('in a group of displays', () => {
+    /** Two displays of a group, without the wait for a real channel */
+    class Channel {
+      static open = new Set<Channel>();
+      onmessage: ((message: { data: any }) => void) | null = null;
+      constructor() { Channel.open.add(this); }
+      postMessage(data: any) {
+        for (const channel of Channel.open) if (channel !== this) channel.onmessage?.({ data: structuredClone(data) });
+      }
+      close() { Channel.open.delete(this); }
+    }
+
+    let other: SyncManager; // the other display
+    let otherShown: number[]; // when it gets the signal to show a layout
+    let otherNeeds: number; // seconds until it is ready
+    let startedAt: number[];
+
+    const together = (layoutId: number) => event(layoutId, { syncEvent: true });
+
+    beforeEach(() => {
+      vi.stubGlobal('BroadcastChannel', Channel);
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(''));
+      otherShown = [];
+      otherNeeds = 0;
+      startedAt = [];
+    });
+
+    afterEach(() => {
+      other?.stop();
+      Channel.open.clear();
+      fake.sync = undefined;
+      vi.unstubAllGlobals();
+    });
+
+    async function startAs(role: 'lead' | 'follower', ...layouts: Array<number | object>) {
+      const group = { syncGroup: role === 'lead' ? 'lead' : '192.0.2.1', syncSwitchDelay: 750, syncVideoPauseDelay: 100 };
+      fake.sync = { ...group, isLead: role === 'lead' };
+      other = new SyncManager({
+        displayId: 'other',
+        syncConfig: { ...group, isLead: role !== 'lead' } as any,
+        onLayoutChange: (layoutId: string) => { setTimeout(() => other.reportReady(layoutId), otherNeeds * 1000); },
+        onLayoutShow: () => { otherShown.push(Date.now()); },
+      });
+      other.start();
+      await start(...layouts);
+      player.renderer.on('layoutStart', () => startedAt.push(Date.now()));
+    }
+
+    it('starts the only layout again when the other display is ready', async () => {
+      arrive(1);
+      otherNeeds = 3;
+      await startAs('lead', together(1));
+      await seconds(20);
+      expect(otherShown).toHaveLength(1);
+      expect(startedAt).toEqual(otherShown);
+    });
+
+    it('starts the only layout again at the signal of the lead', async () => {
+      arrive(1);
+      await startAs('follower', together(1));
+      await seconds(10);
+      expect(startedAt).toEqual([]);
+      other.requestLayoutChange(1);
+      await seconds(3);
+      expect(otherShown).toHaveLength(1);
+      expect(startedAt).toEqual(otherShown);
+    });
+
+    it('counts one play for each round', async () => {
+      arrive(1);
+      await startAs('lead', together(1));
+      const plays = vi.spyOn(scheduleManager, 'recordPlay');
+      await seconds(43);
+      expect(startedAt).toHaveLength(4);
+      expect(startedAt).toEqual(otherShown);
+      expect(plays).toHaveBeenCalledTimes(4);
+    });
+
+    it('counts one play when the signal comes before the end', async () => {
+      arrive(1);
+      await startAs('follower', together(1));
+      const plays = vi.spyOn(scheduleManager, 'recordPlay');
+      const next = vi.spyOn(player.core, 'advanceToNextLayout');
+      await seconds(5);
+      other.requestLayoutChange(1);
+      await seconds(3);
+      expect(startedAt).toEqual(otherShown);
+      expect(plays).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled(); // the next round is on the screen
+
+      await seconds(6); // the first round would end now
+      expect(plays).toHaveBeenCalledTimes(1);
+      await seconds(5);
+      expect(plays).toHaveBeenCalledTimes(2);
+      expect(startedAt).toHaveLength(1);
+    });
+
+    it('starts the only layout again although the other display is never ready', async () => {
+      arrive(1);
+      otherNeeds = 1000;
+      await startAs('lead', together(1));
+      await seconds(17);
+      expect(startedAt).toEqual([]);
+      await seconds(5);
+      expect(startedAt).toHaveLength(1);
+      expect(startedAt).toEqual(otherShown);
+    });
+
+    it('starts the only layout again although the lead went away before the signal', async () => {
+      arrive(1);
+      await startAs('follower', together(1));
+      await seconds(8);
+      other.requestLayoutChange(1).catch(() => {});
+      other.stop();
+      Channel.open.forEach(channel => { channel.onmessage = null; });
+      await seconds(14);
+      expect(startedAt).toEqual([]);
+      await seconds(2);
+      expect(startedAt).toHaveLength(1);
+    });
+
+    it('starts the only layout again at once without a connection to the others', async () => {
+      arrive(1);
+      await startAs('follower', together(1));
+      player.syncManager.transport.close();
+      await seconds(10);
+      expect(started()).toEqual([1, 1]);
+      await seconds(10);
+      expect(started()).toEqual([1]);
+    });
+
+    it('waits for the signal although a collection comes between', async () => {
+      arrive(1);
+      otherNeeds = 5;
+      await startAs('lead', together(1));
+      await seconds(11);
+      fake.checkSchedule++;
+      await player.core.collect();
+      await seconds(2);
+      expect(startedAt).toEqual([]);
+      await seconds(5);
+      expect(startedAt).toHaveLength(1);
+      expect(startedAt).toEqual(otherShown);
+    });
+
+    it('shows the new version of the only layout at the signal', async () => {
+      arrive(1);
+      otherNeeds = 3;
+      await startAs('lead', together(1));
+      await seconds(5);
+      arrive(1, 'layout', 20);
+      await seconds(6);
+      expect(startedAt).toEqual([]);
+      await seconds(3);
+      expect(startedAt).toEqual(otherShown);
+      expect(player.renderer.currentLayout.duration).toBe(20);
+    });
+
+    it('gives the signal when the lead itself is ready', async () => {
+      arrive(1);
+      await startAs('lead', together(1));
+      fake.slow = 3;
+      await seconds(20);
+      expect(startedAt).toHaveLength(1);
+      expect(startedAt).toEqual(otherShown);
+    });
+
+    it.each(['lead', 'follower'] as const)('shows a pushed layout on the %s', async (role) => {
+      arrive(1); arrive(3); arrive(7);
+      await startAs(role, together(1), together(3));
+      started();
+      player.core.changeLayout('7', { duration: 600 });
+      await seconds(3);
+      expect(started()).toEqual([7]);
+    });
+
+    it.each(['lead', 'follower'] as const)('shows a layout that is not for the group on the %s', async (role) => {
+      arrive(1); arrive(3);
+      await startAs(role, together(1), 3);
+      await seconds(12);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it('goes on to the next layout without a connection to the others', async () => {
+      arrive(1); arrive(3);
+      await startAs('follower', together(1), together(3));
+      player.syncManager.transport.close();
+      await seconds(12);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it.each(['lead', 'follower'] as const)('starts nothing before the signal when a collection comes between on the %s', async (role) => {
+      arrive(1); arrive(3);
+      otherNeeds = 5;
+      await startAs(role, together(1), together(3));
+      await seconds(11);
+      fake.checkSchedule++;
+      await player.core.collect();
+      await seconds(2);
+      expect(startedAt).toEqual([]);
+      if (role === 'follower') other.requestLayoutChange(3).catch(() => {});
+      await seconds(5);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it('follows a new schedule while it waits for the signal of the lead', async () => {
+      arrive(1); arrive(3); arrive(5);
+      await startAs('follower', together(1), together(3));
+      await seconds(11);
+      schedule(5);
+      await player.core.collect();
+      await seconds(1);
+      expect(started()).toEqual([1, 5]);
+    });
+
+    it.each(['lead', 'follower'] as const)('goes back to the schedule at once on the %s', async (role) => {
+      arrive(1); arrive(3); arrive(7, 'both', 60);
+      await startAs(role, together(1), together(3));
+      player.core.changeLayout('7', { duration: 600 });
+      await seconds(3);
+      started();
+      await player.core.revertToSchedule();
+      await seconds(3);
+      expect(started()).toEqual([expect.toBeOneOf([1, 3])]);
+    });
   });
 });

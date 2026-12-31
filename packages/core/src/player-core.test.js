@@ -283,6 +283,19 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(['100.xlf']);
     });
 
+    it.each([true, false])('should wait for the show signal only with a layout of the group (%s)', async (syncEvent) => {
+      const asked = [];
+      core.on('layout-prepare-request', () => asked.push(core.waitsForShowSignal()));
+      core.syncManager = { stop: vi.fn() };
+      mockSchedule.isSyncEvent.mockReturnValue(syncEvent);
+      mockSchedule.getCurrentLayouts.mockReturnValue(['100.xlf']);
+
+      await core.collect();
+
+      expect(asked).toEqual([syncEvent]);
+      expect(core.waitsForShowSignal()).toBe(false);
+    });
+
     it('should emit layout-prepare-request for first layout', async () => {
       const spy = createSpy();
       core.on('layout-prepare-request', spy);
@@ -1879,6 +1892,21 @@ describe('PlayerCore', () => {
 
         expect(core.currentLayoutId).toBeNull();
         expect(spy).toHaveBeenCalledWith(100);
+      });
+
+      it.each([
+        ['on a follower without its lead', { isLead: false }, true],
+        ['if only this display shows the layout', { isLead: true }, false],
+      ])('should not wait for the show signal %s', (_, syncConfig, syncEvent) => {
+        const asked = [];
+        core.on('layout-prepare-request', () => asked.push(core.waitsForShowSignal()));
+        core.syncConfig = syncConfig;
+        core.syncManager = { requestLayoutChange: vi.fn(async () => {}), stop: vi.fn(), transport: { connected: false } };
+        mockSchedule.isSyncEvent.mockReturnValue(syncEvent);
+
+        core.advanceToNextLayout();
+
+        expect(asked).toEqual([false]);
       });
 
       it('should replay current layout when queue returns null', () => {

@@ -107,6 +107,7 @@ export class SyncManager {
     onLogsAck?: (targetDisplayId: string) => void;
     onGroupUpdate?: (totalDisplays: number, topology: Record<string, DisplayTopology>) => void;
     onSyncGroupChanged?: (newGroup: string | null, previousGroup: string | null) => void;
+    ownPreparation?: () => Promise<unknown>;
   });
 
   displayId: string;

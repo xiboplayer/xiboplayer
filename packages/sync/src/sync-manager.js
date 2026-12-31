@@ -60,6 +60,7 @@ export class SyncManager {
    * @param {Function} [options.onStatsAck] - (Follower) Called when lead confirms stats submission
    * @param {Function} [options.onLogsAck] - (Follower) Called when lead confirms logs submission
    * @param {Function} [options.onSyncGroupChanged] - Called when the active sync group changes (bridge from layout tags)
+   * @param {Function} [options.ownPreparation] - (Lead) Returns a promise: its own layout is ready
    */
   constructor(options) {
     this.displayId = options.displayId;
@@ -78,6 +79,7 @@ export class SyncManager {
     this.onLogsAck = options.onLogsAck || null;
     this.onGroupUpdate = options.onGroupUpdate || null;
     this.onSyncGroupChanged = options.onSyncGroupChanged || null;
+    this.ownPreparation = options.ownPreparation || null;
 
     // State
     this.transport = options.transport || null;
@@ -264,10 +266,12 @@ export class SyncManager {
       displayId: this.displayId,
     });
 
-    // Wait for all active followers to report ready (or timeout)
+    // Wait for all active followers to report ready, and for this display (or timeout)
+    const ownPreparation = this.ownPreparation && this._waitForOwnPreparation();
     if (this.followers.size > 0) {
       await this._waitForFollowersReady(layoutId);
     }
+    if (ownPreparation) await ownPreparation;
 
     // Apply switch delay (remaining time from showAt)
     const remaining = showAt - Date.now();
@@ -539,6 +543,14 @@ export class SyncManager {
         }
       }, READY_TIMEOUT);
     });
+  }
+
+  /** @private */
+  async _waitForOwnPreparation() {
+    let timer;
+    const timeout = new Promise(resolve => { timer = setTimeout(resolve, READY_TIMEOUT); });
+    await Promise.race([this.ownPreparation(), timeout]).catch(() => {}); // the others go on
+    clearTimeout(timer);
   }
 
   // ── Heartbeat & cleanup ───────────────────────────────────────────

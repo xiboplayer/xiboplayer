@@ -16,6 +16,24 @@ jobs:
       lint-command: 'pnpm lint'
       typecheck: true
 
+  offline:
+    name: Offline playback
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:pwa
+      - run: pnpm --filter @xiboplayer/pwa exec playwright install --with-deps --only-shell chromium
+      - run: pnpm --filter @xiboplayer/pwa test:e2e offline-playback
+
   integration:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: unit

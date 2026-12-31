@@ -319,6 +319,7 @@ export class RendererLite {
     this._preloadingLayoutId = null; // Set during preload, for the widgets created in it
     this._preloadingBlobUrls = null; // Blob URLs of the layout being preloaded
     this._preloadingPromise = null;  // Promise for in-flight preload (await instead of skip)
+    this._replay = null; // Next round of the playing layout, see prepareReplay()
     this.regions = new Map(); // regionId => { element, widgets, currentIndex, timer }
     this._mediaCopies = new Map(); // storedAs => how many times the file was replaced
     this.layoutTimer = null;
@@ -1051,10 +1052,7 @@ export class RendererLite {
           this._layoutTimerDurationMs = remainingMs;
           this.layoutTimer = setTimeout(() => {
             this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout.duration}s)`);
-            if (this.currentLayoutId) {
-              this.layoutEndEmitted = true;
-              this.emit('layoutEnd', this.currentLayoutId);
-            }
+            this._endLayoutTime();
           }, remainingMs);
           this.log.info(`All video durations resolved — deferred timer started: ${(remainingMs / 1000).toFixed(1)}s remaining (waited ${(elapsed / 1000).toFixed(1)}s for metadata)`);
         }
@@ -1066,10 +1064,7 @@ export class RendererLite {
         const remainingMs = Math.max(1000, this.currentLayout.duration * 1000 - elapsed);
         this.layoutTimer = setTimeout(() => {
           this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout.duration}s)`);
-          if (this.currentLayoutId) {
-            this.layoutEndEmitted = true;
-            this.emit('layoutEnd', this.currentLayoutId);
-          }
+          this._endLayoutTime();
         }, remainingMs);
 
         this.log.info(`Layout timer adjusted to ${(remainingMs / 1000).toFixed(1)}s remaining (elapsed ${(elapsed / 1000).toFixed(1)}s of ${this.currentLayout.duration}s)`);
@@ -1542,6 +1537,7 @@ export class RendererLite {
       return;
     }
     const { regionId, region, widgetIndex, regionMap } = found;
+    if (this._isResting(region)) return;
     this.log.info(`XIC widgetExpire: widget=${widgetId} region=${regionId}`);
     if (region.timer) {
       clearTimeout(region.timer);
@@ -1562,6 +1558,7 @@ export class RendererLite {
       return;
     }
     const { regionId, region } = found;
+    if (this._isResting(region)) return;
     this.log.info(`XIC widgetExtendDuration: widget=${widgetId} +${duration}s`);
     if (region.timer) {
       clearTimeout(region.timer);
@@ -1585,6 +1582,7 @@ export class RendererLite {
       return;
     }
     const { regionId, region } = found;
+    if (this._isResting(region)) return;
     this.log.info(`XIC widgetSetDuration: widget=${widgetId} ${duration}s`);
     if (region.timer) {
       clearTimeout(region.timer);
@@ -1818,6 +1816,7 @@ export class RendererLite {
           this.layoutTimer = null;
         }
 
+        this._dropReplay();
         this.layoutEndEmitted = false;
         this._deferredTimerLayoutId = null;
         if (this._deferredTimerFallback) {
@@ -2356,11 +2355,26 @@ export class RendererLite {
     this._layoutTimerDurationMs = layoutDurationMs;
     this.layoutTimer = setTimeout(() => {
       this.log.info(`Layout ${layoutId} duration expired (${layout.duration}s)`);
-      if (this.currentLayoutId) {
-        this.layoutEndEmitted = true;
-        this.emit('layoutEnd', this.currentLayoutId);
-      }
+      this._endLayoutTime();
     }, layoutDurationMs);
+  }
+
+  /**
+   * The time of the layout is over. It rests until the next one is shown or it starts again: its last
+   * picture stays, without sound, and the plays of its widgets end now. Drawers go on.
+   */
+  _endLayoutTime() {
+    if (!this.currentLayoutId || this.layoutEndEmitted) return;
+    const regions = new Map([...this.regions].filter(([, region]) => !region.isDrawer));
+    this._clearRegionTimers(regions);
+    this._stopAllRegionWidgets(regions, (regionId, index) => this.stopWidget(regionId, index, true));
+    this.layoutEndEmitted = true;
+    this.emit('layoutEnd', this.currentLayoutId);
+  }
+
+  /** Whether a region only shows its last picture, because the time of the layout is over */
+  _isResting(region) {
+    return this.layoutEndEmitted && !region.isDrawer && this.regions.get(region.config?.id) === region;
   }
 
   /**
@@ -2592,7 +2606,7 @@ export class RendererLite {
     }
 
     const audioEl = widgetElement.querySelector('audio');
-    if (audioEl && widget.options.loop !== '1') audioEl.pause();
+    if (audioEl && (keepPicture || widget.options.loop !== '1')) audioEl.pause();
 
     // Remove audio event listeners
     if (audioEl?._eventCleanup) {
@@ -2607,7 +2621,7 @@ export class RendererLite {
 
     // Stop PDF page cycling timers
     if (widgetElement._pdfCleanup) {
-      widgetElement._pdfCleanup();
+      widgetElement._pdfCleanup(keepPicture);
     }
 
     // Stop embedded widget iframes (HLS live streams, webcams, etc.)
@@ -3584,13 +3598,13 @@ export class RendererLite {
       await cyclePage();
 
       // Pause: stop page cycling (called by _hideWidget during region cycling / replay)
-      // Returns a promise that resolves when the active render is fully cancelled.
+      // A page that stays on the screen is drawn to its end; else the active render is cancelled.
       let cancelPromise = null;
-      container._pdfCleanup = () => {
+      container._pdfCleanup = (keepPicture = false) => {
         stopped = true;
         if (cycleTimer) clearTimeout(cycleTimer);
         cycleTimer = null;
-        if (activeRenderTask) {
+        if (activeRenderTask && !keepPicture) {
           const task = activeRenderTask;
           activeRenderTask = null;
           task.cancel();
@@ -3978,8 +3992,8 @@ export class RendererLite {
         }
       }
 
-      // Pause all videos in preloaded layout (autoplay starts them even when hidden)
-      wrapper.querySelectorAll('video').forEach(v => v.pause());
+      // Pause all media in preloaded layout (autoplay starts them even when hidden)
+      wrapper.querySelectorAll('video, audio').forEach(m => m.pause());
 
       // Add wrapper to main container (hidden)
       this.container.appendChild(wrapper);
@@ -4031,6 +4045,91 @@ export class RendererLite {
     this.log.info(`Layout ${layoutId} replaced by its new version`);
     this._logResourceStats(layoutId);
     return true;
+  }
+
+  /**
+   * Make the next round of the playing layout ready, for displays that start it
+   * together: a hidden copy that showLayout() puts in its place. The picture
+   * stays as it is until then.
+   * @param {number} layoutId
+   * @param {string} [xlfXml] - New version of the layout, if there is one
+   * @returns {Promise<void>} Resolves when its first widgets can start
+   */
+  prepareReplay(layoutId, xlfXml = this.currentLayout?.xlfXml) {
+    if (this.currentLayoutId !== layoutId) return Promise.resolve();
+    if (!this._replay) {
+      this.log.info(`Preparing the next round of layout ${layoutId}`);
+      this._replay = { layoutId, entry: null, built: false, show: false };
+      this._replay.ready = this._buildReplay(this._replay, xlfXml);
+    }
+    return this._replay.ready;
+  }
+
+  /** Does the next round of the playing layout wait for showLayout()? */
+  isReplayWaiting() {
+    return this._replay !== null;
+  }
+
+  async _buildReplay(replay, xlfXml) {
+    await this._preloadingPromise; // one at a time
+    const entry = await this._buildHiddenLayout(xlfXml, replay.layoutId);
+    if (entry) await this._firstWidgetsLoaded(entry.regions);
+
+    if (this._replay !== replay) { // The layout left the screen or started again meanwhile
+      if (entry) LayoutPool.release(entry);
+      return;
+    }
+    replay.entry = entry;
+    replay.built = true;
+    if (replay.show) this._showReplay();
+  }
+
+  /** Wait until the first widgets of a hidden layout can start, at most five seconds */
+  async _firstWidgetsLoaded(regions) {
+    const loading = [];
+    for (const region of regions.values()) {
+      if (region.isDrawer) continue;
+      for (const widget of region.isCanvas ? region.widgets : region.widgets.slice(0, 1)) {
+        const element = region.widgetElements.get(widget.id);
+        const media = element && ['VIDEO', 'AUDIO', 'IMG', 'IFRAME']
+          .map(tagName => this.findMediaElement(element, tagName)).find(Boolean);
+        if (!media || media.complete || media.readyState >= 2 || media.error || media._mediaConstraints) continue;
+        loading.push(new Promise(resolve => {
+          for (const type of ['loadeddata', 'load', 'error']) media.addEventListener(type, resolve, { once: true });
+        }));
+      }
+    }
+    if (loading.length === 0) return;
+
+    let timer;
+    const limit = new Promise(resolve => { timer = setTimeout(resolve, 5000); });
+    await Promise.race([Promise.all(loading), limit]);
+    clearTimeout(timer);
+  }
+
+  /** Start the next round: the layout timer and all widgets begin now */
+  _showReplay() {
+    const { layoutId, entry, built } = this._replay;
+    if (!built) {
+      this._replay.show = true; // It starts as soon as it is ready
+      return;
+    }
+    this._replay = null;
+    if (!entry) {
+      this.renderLayout('', layoutId); // with the elements of the last round
+      return;
+    }
+    const { alreadyEmittedEnd } = this._leaveCurrentLayout();
+    this.layoutPool.add(layoutId, entry);
+    if (!alreadyEmittedEnd) this.emit('layoutEnd', layoutId, { restarted: true });
+    this._activatePreloadedLayout(layoutId, entry, layoutId, true);
+    this.log.info(`Layout ${layoutId} restarted (next round was ready)`);
+    this._logResourceStats(layoutId);
+  }
+
+  _dropReplay() {
+    if (this._replay?.entry) LayoutPool.release(this._replay.entry);
+    this._replay = null;
   }
 
   /**
@@ -4514,9 +4613,11 @@ export class RendererLite {
       }
     }
     // Same layout already showing — skip swap (self-swap would evict then fail).
-    // Same-layout replay is handled by renderLayout's replay path instead.
+    // Same-layout replay is handled by renderLayout's replay path instead,
+    // or by prepareReplay() when displays start it together.
     if (this.currentLayoutId === layoutId) {
-      this.log.info(`showLayout: layout ${layoutId} already showing`);
+      if (this._replay) this._showReplay();
+      else this.log.info(`showLayout: layout ${layoutId} already showing`);
       return;
     }
     if (!this.layoutPool.has(layoutId)) {
@@ -4568,10 +4669,11 @@ export class RendererLite {
   }
 
   /**
-   * Clear all layout-level timers (layout duration, preload, preload retry)
-   * and the wait for the first widgets.
+   * Clear all layout-level timers (layout duration, preload, preload retry),
+   * the wait for the first widgets and the next round that was made ready.
    */
   _clearLayoutTimers() {
+    this._dropReplay();
     this._timerWait = null;
     if (this.layoutTimer) {
       clearTimeout(this.layoutTimer);
@@ -4950,11 +5052,10 @@ export class RendererLite {
     if (!this._paused) return;
     this._paused = false;
 
-    // Resume all video/audio
-    this._forEachMedia(el => el.play().catch(() => {}));
-
-    // Restart region widget cycling (re-enters cycle from current widget)
-    for (const [regionId] of this.regions) {
+    // Resume all video/audio, and restart region widget cycling (re-enters cycle from current widget)
+    const regions = new Map([...this.regions].filter(([, region]) => !this._isResting(region)));
+    this._forEachMedia(el => el.play().catch(() => {}), regions);
+    for (const regionId of regions.keys()) {
       this.startRegion(regionId);
     }
 
@@ -4963,10 +5064,10 @@ export class RendererLite {
   }
 
   /**
-   * Apply a function to every video/audio element in all regions.
+   * Apply a function to every video/audio element in the regions, by default in all.
    */
-  _forEachMedia(fn) {
-    for (const [, region] of this.regions) {
+  _forEachMedia(fn, regions = this.regions) {
+    for (const [, region] of regions) {
       region.element?.querySelectorAll('video, audio').forEach(fn);
     }
   }
