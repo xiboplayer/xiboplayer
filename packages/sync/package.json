@@ -1,6 +1,6 @@
 {
   "name": "@xiboplayer/sync",
-  "version": "0.7.26",
+  "version": "0.7.27",
   "description": "Multi-display synchronization for xiboplayer",
   "type": "module",
   "main": "src/sync-manager.js",
