@@ -192,15 +192,28 @@ export class CmsTestHelper {
     // Publish via parent ID (CMS expects parent, not draft)
     // After publish, the parent is DELETED and the draft becomes the published layout
     if (publish) {
-      await this.api.publishLayout(layout.layoutId);
-      // Replace tracked parent ID with draft ID (parent is deleted by publishDraft)
-      const tracked = this.trackedResources.find(r => r.type === 'layout' && r.id === layout.layoutId);
-      if (tracked) tracked.id = draftId;
+      await this.publishLayout(layout.layoutId, draftId);
     }
 
     // After publish: draftId is the live published layout; parent layoutId is deleted
     const publishedLayoutId = publish ? draftId : layout.layoutId;
     return { layoutId: publishedLayoutId, draftId, regionId, playlistId, widgetId };
+  }
+
+  /**
+   * Publish a layout made with `publish: false` and keep it tracked for cleanup.
+   * The CMS deletes the parent and the draft becomes the published layout.
+   * @param {number} layoutId - Parent layout ID
+   * @param {number} draftId - Draft layout ID
+   */
+  async publishLayout(layoutId, draftId) {
+    if (draftId === layoutId) return this.api.publishLayout(layoutId); // no draft found
+
+    const parent = this.trackedResources.find(r => r.type === 'layout' && r.id === layoutId);
+    // Tracked before the call: a publish that fails can leave either of the two
+    this.track('layout', draftId, parent?.label);
+    await this.api.publishLayout(layoutId);
+    this.trackedResources = this.trackedResources.filter(r => r !== parent);
   }
 
   /**
@@ -250,10 +263,7 @@ export class CmsTestHelper {
     }
 
     if (publish) {
-      await this.api.publishLayout(layout.layoutId);
-      // Replace tracked parent ID with draft ID (parent is deleted by publishDraft)
-      const tracked = this.trackedResources.find(r => r.type === 'layout' && r.id === layout.layoutId);
-      if (tracked) tracked.id = draftId;
+      await this.publishLayout(layout.layoutId, draftId);
     }
 
     const publishedLayoutId = publish ? draftId : layout.layoutId;
@@ -295,7 +305,7 @@ export class CmsTestHelper {
     const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
     const event = await this.api.createSchedule({
-      eventTypeId: 1, // Campaign
+      eventTypeId: 5, // Campaign
       campaignId,
       displayGroupIds: [displayGroupId],
       // Xibo expects "Y-m-d H:i:s" format, not ISO 8601

@@ -97,13 +97,13 @@ describe('Layout CRUD', () => {
   });
 
   it('should publish a layout', async () => {
-    const { layoutId } = await helper.createSimpleLayout({
+    const { layoutId, draftId } = await helper.createSimpleLayout({
       name: `Publish Test ${Date.now()}`,
       publish: false
     });
 
     // Publish expects the parent ID (layoutId when publish=false is still the parent)
-    await helper.getApi().publishLayout(layoutId);
+    await helper.publishLayout(layoutId, draftId);
   });
 
   it('should delete a layout', async () => {

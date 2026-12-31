@@ -291,7 +291,7 @@ export class XiboCmsClient {
     dayPartId = 0,
   }) {
     const body = {
-      eventTypeId: 1, // Layout/Campaign
+      eventTypeId: 5, // Campaign
       campaignId,
       displayGroupIds,
       fromDt,

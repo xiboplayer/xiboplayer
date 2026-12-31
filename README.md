@@ -14,7 +14,7 @@ All packages are published to npm under the [`@xiboplayer`](https://www.npmjs.co
 ## Features
 
 ### CMS Communication
-- **Dual transport** — XMDS SOAP v3–v7 and REST API v2 with automatic protocol detection and idempotent cache-through (both transports converge on the same proxy mirror paths)
+- **Dual transport** — XMDS SOAP v5 and REST API v2 with automatic protocol detection and idempotent cache-through (both transports converge on the same proxy mirror paths)
 - **XMR real-time commands** — collectNow, screenshot, changeLayout, overlayLayout, revertToSchedule, purgeAll, dataUpdate via WebSocket with auto-reconnect
 - **Network resilience** — exponential backoff with jitter, CRC32-based skip optimization, ETag HTTP caching, HTTP 429 Retry-After support
 - **CMS REST API client** — 77 methods covering layouts, campaigns, schedules, commands, displays, playlists, datasets, notifications, folders, tags, and display group actions
@@ -125,7 +125,7 @@ The SDK supports three communication channels:
 
 | Protocol | Package | Use case |
 |----------|---------|----------|
-| **XMDS SOAP** | `@xiboplayer/xmds` | Standard Xibo player protocol (v3–v7) |
+| **XMDS SOAP** | `@xiboplayer/xmds` | Standard Xibo player protocol (v5) |
 | **REST API** | `@xiboplayer/xmds` | Lighter JSON transport (~30% smaller payloads), ETag caching |
 | **XMR WebSocket** | `@xiboplayer/xmr` | Real-time push commands from CMS |
 
