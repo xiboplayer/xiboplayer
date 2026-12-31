@@ -2634,13 +2634,15 @@ export class RendererLite {
   _parseDurationComments(html, widget) {
     const oldDuration = widget.duration;
 
+    // The widget may belong to an overlay or to a layout that is loaded in advance
+    const isPlaying = !!this.currentLayout?.regions.some((region) => region.widgets.includes(widget));
     const durationMatch = html.match(/<!--\s*DURATION=(\d+)\s*-->/);
     if (durationMatch) {
       const newDuration = parseInt(durationMatch[1], 10);
       if (newDuration > 0) {
         this.log.info(`Widget ${widget.id}: DURATION comment overrides duration ${widget.duration}→${newDuration}s`);
         widget.duration = newDuration;
-        if (widget.duration !== oldDuration) this.updateLayoutDuration();
+        if (widget.duration !== oldDuration && isPlaying) this.updateLayoutDuration();
         return;
       }
     }
@@ -2655,7 +2657,7 @@ export class RendererLite {
       }
     }
 
-    if (widget.duration !== oldDuration) this.updateLayoutDuration();
+    if (widget.duration !== oldDuration && isPlaying) this.updateLayoutDuration();
   }
 
   /**

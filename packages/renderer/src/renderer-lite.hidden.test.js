@@ -14,6 +14,7 @@ const media = (id, type, duration, options = '') =>
 describe('Widgets that nobody sees', () => {
   let container;
   let renderer;
+  let html;
   let paused;
 
   beforeEach(() => {
@@ -26,7 +27,10 @@ describe('Widgets that nobody sees', () => {
     Object.defineProperty(proto, 'currentTime', { writable: true, configurable: true, value: 0 });
     container = document.createElement('div');
     document.body.appendChild(container);
-    renderer = new RendererLite({ cmsUrl: 'https://test.com', hardwareKey: 'k' }, container, {});
+    html = {};
+    renderer = new RendererLite({ cmsUrl: 'https://test.com', hardwareKey: 'k' }, container, {
+      getWidgetHtml: async ({ id }) => ({ url: `/widgets/${id}`, fallback: html[id] ?? '' }),
+    });
   });
 
   afterEach(() => {
@@ -36,6 +40,12 @@ describe('Widgets that nobody sees', () => {
     vi.useRealTimers();
   });
 
+  /** The pictures of the layout are there after this time: only then its own time starts to count */
+  const picturesLoadedAfter = async (ms) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    container.querySelectorAll('img').forEach((img) => img.dispatchEvent(new Event('load')));
+    await vi.advanceTimersByTimeAsync(0);
+  };
   const elementOf = (id, region = 'r1') => renderer.regions.get(region).widgetElements.get(id);
 
   describe('Video', () => {
@@ -54,6 +64,49 @@ describe('Widgets that nobody sees', () => {
       expect(video.play).toHaveBeenCalled();
       expect(video.load).not.toHaveBeenCalled();
       expect(video.src).toBe(src);
+    });
+  });
+
+  describe('Duration in the page of a widget', () => {
+    const PLAYING = layoutOf([[media('m1', 'image', 10)]], 60);
+
+    beforeEach(async () => {
+      html = { m5: '<!-- DURATION=45 -->' };
+      await renderer.renderLayout(PLAYING, 1);
+      await picturesLoadedAfter(0);
+    });
+
+    it('of a layout that is loaded in advance changes that layout, not the one that plays', async () => {
+      const onUpdate = vi.fn();
+      const onEnd = vi.fn();
+      renderer.on('layoutDurationUpdated', onUpdate);
+      renderer.on('layoutEnd', onEnd);
+      await renderer.preloadLayout(layoutOf([[media('m5', 'text', 5)]]), 2);
+      expect(onUpdate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(59000);
+      expect(onEnd).not.toHaveBeenCalled();
+
+      await renderer.renderLayout('', 2);
+      expect(renderer.currentLayoutId).toBe(2);
+      expect(renderer.currentLayout.duration).toBe(45);
+    });
+
+    it('of a new version of the layout that plays leaves the time of the old version', async () => {
+      const old = renderer.currentLayout;
+      await renderer.renderLayout(layoutOf([[media('m5', 'text', 5)]]), 1);
+      expect(renderer.currentLayout).not.toBe(old);
+      expect(old.duration).toBe(60);
+      expect(renderer.currentLayout.duration).toBe(45);
+    });
+
+    it('of an overlay leaves the time of the layout under it', async () => {
+      await renderer.renderOverlay(layoutOf([[media('m5', 'text', 5)]]), 9);
+      expect(renderer.currentLayout.duration).toBe(60);
+    });
+
+    it('that comes late still counts for the layout that plays', async () => {
+      await renderer.renderLayout(layoutOf([[media('m5', 'text', 5)]]), 3);
+      expect(renderer.currentLayout.duration).toBe(45);
     });
   });
 });
