@@ -2416,6 +2416,7 @@ export class RendererLite {
     if (element.dataset && widget.xpIf) element.dataset.xpIf = 'true';
 
     this.updateMediaElement(element, widget);
+    if (element.style.visibility !== 'visible') this._restartPage(element);
     element.getAnimations?.().forEach(a => a.cancel());
     element.style.visibility = 'visible';
 
@@ -2434,6 +2435,28 @@ export class RendererLite {
     this._startAudioOverlays(widget);
 
     return widget;
+  }
+
+  /**
+   * The page of a widget runs since it was loaded, also while it is hidden:
+   * start its CSS animations and its videos again. What its scripts did stays,
+   * and so does a page of another site.
+   */
+  _restartPage(element) {
+    const page = element.tagName === 'IFRAME' && element.contentDocument;
+    if (!page?.body) return;
+
+    const stop = page.createElement('style');
+    stop.textContent = '*, ::before, ::after { animation: none !important; }';
+    page.head.append(stop);
+    page.body.getBoundingClientRect(); // Without this the browser never sees them stopped
+    stop.remove();
+
+    for (const video of page.querySelectorAll('video')) {
+      // The start of a stream may be gone
+      const isFile = Number.isFinite(video.duration) && !video.currentSrc.startsWith('blob:');
+      if (isFile && video.autoplay) this._restartMediaElement(video);
+    }
   }
 
   /** Take a widget element off the screen at once */

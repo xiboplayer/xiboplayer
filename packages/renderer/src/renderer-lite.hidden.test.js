@@ -201,4 +201,76 @@ describe('Widgets that nobody sees', () => {
       expect(started).toEqual(['m7', 'm8', 'm7']);
     });
   });
+
+  describe('Page of a widget', () => {
+    /** A page that is loaded and has a video in it: how often it is started again, and how */
+    const loadedPage = (element, { autoplay = true, duration = 8, currentSrc = 'https://test.com/a.mp4' } = {}) => {
+      const page = document.implementation.createHTMLDocument();
+      Object.defineProperty(element, 'contentDocument', { value: page });
+      const started = { animations: 0, video: 0 };
+      const video = page.body.appendChild(page.createElement('video'));
+      for (const [name, value] of Object.entries({ autoplay, duration, currentSrc })) Object.defineProperty(video, name, { value });
+      video.currentTime = 5;
+      video.play = async () => { if (video.currentTime === 0) started.video = 1; };
+      page.body.getBoundingClientRect = () => { if (page.head.textContent.includes('animation: none !important')) started.animations++; };
+      return { page, started };
+    };
+    const TWO_REGIONS = [[media('m1', 'text', 60)], [media('m2', 'text', 10), media('m3', 'text', 10)]];
+
+    beforeEach(() => {
+      renderer.options.getWidgetHtml = async () => '<p>News</p>';
+    });
+
+    it('starts again when a layout loaded in advance is shown', async () => {
+      await renderer.renderLayout(layoutOf([[media('m9', 'text', 60)]], 60), 1);
+      await renderer.preloadLayout(layoutOf(TWO_REGIONS, 60), 2);
+      const { regions } = renderer.layoutPool.get(2);
+      const first = loadedPage(regions.get('r1').widgetElements.get('m1'));
+      const later = loadedPage(regions.get('r2').widgetElements.get('m3'));
+      expect(first.started).toEqual({ animations: 0, video: 0 });
+
+      await renderer.renderLayout(layoutOf(TWO_REGIONS, 60), 2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.started).toEqual({ animations: 1, video: 1 });
+      expect(first.page.head.textContent).toBe('');
+      expect(later.started).toEqual({ animations: 0, video: 0 });
+
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(later.started).toEqual({ animations: 1, video: 1 });
+    });
+
+    it('starts again at a replay only if it was hidden, and is not loaded again', async () => {
+      await renderer.renderLayout(layoutOf(TWO_REGIONS, 60), 1);
+      await vi.advanceTimersByTimeAsync(10000);
+      const alone = loadedPage(elementOf('m1'));
+      const hidden = loadedPage(elementOf('m2', 'r2'));
+      const { src } = elementOf('m2', 'r2');
+
+      await renderer.renderLayout(layoutOf(TWO_REGIONS, 60), 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hidden.started).toEqual({ animations: 1, video: 1 });
+      expect(alone.started).toEqual({ animations: 0, video: 0 });
+      expect(elementOf('m2', 'r2').src).toBe(src);
+    });
+
+    it.each([
+      ['a live stream', { duration: Infinity }],
+      ['a stream that a script feeds', { currentSrc: 'blob:https://test.com/1' }],
+      ['a video that waits for a script', { autoplay: false }],
+    ])('leaves %s alone', async (_, video) => {
+      await renderer.renderLayout(layoutOf(TWO_REGIONS, 60), 1);
+      const { started } = loadedPage(elementOf('m3', 'r2'), video);
+
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(started).toEqual({ animations: 1, video: 0 });
+    });
+
+    it('of another site is shown as it is', async () => {
+      await renderer.renderLayout(layoutOf(TWO_REGIONS, 60), 1);
+      Object.defineProperty(elementOf('m3', 'r2'), 'contentDocument', { value: null });
+
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(elementOf('m3', 'r2').style.visibility).toBe('visible');
+    });
+  });
 });
