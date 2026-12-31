@@ -2532,6 +2532,9 @@ export class RendererLite {
     }
 
     const videoEl = widgetElement.querySelector('video');
+    // A video widget is the <video> itself. It keeps its source for the next showing.
+    if (widgetElement.tagName === 'VIDEO') widgetElement.pause();
+
     if (videoEl) {
       videoEl.pause();
 
