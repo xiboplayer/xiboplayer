@@ -501,7 +501,10 @@ export class PlayerCore extends EventEmitter {
         if (next) {
           this._preparingLayoutId = next.layoutId;
           log.info(`${prefix}switching to layout ${next.layoutId}`);
+          // The group may be about to show a layout together: this one does not go before it
+          this._waitsForShowSignal = !!this.syncManager && this.schedule.isSyncEvent(next.layoutFile);
           this.emit(E.LAYOUT_PREPARE_REQUEST, next.layoutId);
+          this._waitsForShowSignal = false;
         }
       } else {
         log.info(`${prefix}layout ${this._preparingLayoutId} already being prepared, skipping`);

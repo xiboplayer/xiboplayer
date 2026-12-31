@@ -804,5 +804,64 @@ describe('Rotation', () => {
       expect(startedAt).toHaveLength(1);
       expect(startedAt).toEqual(otherShown);
     });
+
+    it.each(['lead', 'follower'] as const)('shows a pushed layout on the %s', async (role) => {
+      arrive(1); arrive(3); arrive(7);
+      await startAs(role, together(1), together(3));
+      started();
+      player.core.changeLayout('7', { duration: 600 });
+      await seconds(3);
+      expect(started()).toEqual([7]);
+    });
+
+    it.each(['lead', 'follower'] as const)('shows a layout that is not for the group on the %s', async (role) => {
+      arrive(1); arrive(3);
+      await startAs(role, together(1), 3);
+      await seconds(12);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it('goes on to the next layout without a connection to the others', async () => {
+      arrive(1); arrive(3);
+      await startAs('follower', together(1), together(3));
+      player.syncManager.transport.close();
+      await seconds(12);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it.each(['lead', 'follower'] as const)('starts nothing before the signal when a collection comes between on the %s', async (role) => {
+      arrive(1); arrive(3);
+      otherNeeds = 5;
+      await startAs(role, together(1), together(3));
+      await seconds(11);
+      fake.checkSchedule++;
+      await player.core.collect();
+      await seconds(2);
+      expect(startedAt).toEqual([]);
+      if (role === 'follower') other.requestLayoutChange(3).catch(() => {});
+      await seconds(5);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it('follows a new schedule while it waits for the signal of the lead', async () => {
+      arrive(1); arrive(3); arrive(5);
+      await startAs('follower', together(1), together(3));
+      await seconds(11);
+      schedule(5);
+      await player.core.collect();
+      await seconds(1);
+      expect(started()).toEqual([1, 5]);
+    });
+
+    it.each(['lead', 'follower'] as const)('goes back to the schedule at once on the %s', async (role) => {
+      arrive(1); arrive(3); arrive(7, 'both', 60);
+      await startAs(role, together(1), together(3));
+      player.core.changeLayout('7', { duration: 600 });
+      await seconds(3);
+      started();
+      await player.core.revertToSchedule();
+      await seconds(3);
+      expect(started()).toEqual([expect.toBeOneOf([1, 3])]);
+    });
   });
 });

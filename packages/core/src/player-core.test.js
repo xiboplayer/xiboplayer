@@ -283,6 +283,19 @@ describe('PlayerCore', () => {
       expect(spy).toHaveBeenCalledWith(['100.xlf']);
     });
 
+    it.each([true, false])('should wait for the show signal only with a layout of the group (%s)', async (syncEvent) => {
+      const asked = [];
+      core.on('layout-prepare-request', () => asked.push(core.waitsForShowSignal()));
+      core.syncManager = { stop: vi.fn() };
+      mockSchedule.isSyncEvent.mockReturnValue(syncEvent);
+      mockSchedule.getCurrentLayouts.mockReturnValue(['100.xlf']);
+
+      await core.collect();
+
+      expect(asked).toEqual([syncEvent]);
+      expect(core.waitsForShowSignal()).toBe(false);
+    });
+
     it('should emit layout-prepare-request for first layout', async () => {
       const spy = createSpy();
       core.on('layout-prepare-request', spy);

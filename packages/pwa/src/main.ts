@@ -781,9 +781,9 @@ export class PwaPlayer {
       const together = this.core.waitsForShowSignal();
       this._ownPreparation = this.prepareLayout(layoutId, !together);
       const ready = await this._ownPreparation;
-      // Non-sync or no layout playing yet: show immediately.
+      // Not for the group, or no layout playing yet: show immediately.
       // Sync transitions: onLayoutShow handles showing with stagger.
-      if (ready && (!this.syncManager || this.renderer.getCurrentLayoutId() === null)) {
+      if (ready && (!together || this.renderer.getCurrentLayoutId() === null)) {
         this.renderer.showLayout(layoutId);
       }
     });
