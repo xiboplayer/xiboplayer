@@ -13,22 +13,29 @@ import path from 'path';
 import os from 'os';
 
 export const GPU_VENDORS = {
-  '0x10de': { name: 'nvidia', label: 'NVIDIA', rank: 3, vaDriver: 'nvidia' },
-  '0x1002': { name: 'amd', label: 'AMD', rank: 2, vaDriver: 'radeonsi' },
-  '0x8086': { name: 'intel', label: 'Intel', rank: 1, vaDriver: 'iHD' },
+  '0x10de': { name: 'nvidia', label: 'NVIDIA', rank: 3, vaDriver: 'nvidia', isVirtual: false },
+  '0x1002': { name: 'amd', label: 'AMD', rank: 2, vaDriver: 'radeonsi', isVirtual: false },
+  '0x8086': { name: 'intel', label: 'Intel', rank: 1, vaDriver: 'iHD', isVirtual: false },
+  // The GPUs of virtual machines have a render node, but drawing with it fails
+  // (EACCES on DRM_IOCTL_MODE_CREATE_DUMB) and the browser restarts its GPU
+  // process forever. Any real GPU wins; alone, they draw in software.
+  '0x1af4': { name: 'virtio', label: 'virtio-GPU', rank: -1, vaDriver: null, isVirtual: true },
+  '0x1234': { name: 'qemu', label: 'QEMU VGA', rank: -1, vaDriver: null, isVirtual: true },
+  '0x15ad': { name: 'vmware', label: 'VMware SVGA', rank: -1, vaDriver: null, isVirtual: true },
 };
 
 /**
  * Detect all GPUs via /sys/class/drm.
- * @returns {Array<{card: string, vendor: string, device: string, driver: string, renderNode: string, hasDisplay: boolean, name: string, label: string, rank: number, vaDriver: string|null}>}
+ * @param {string} [drmDir] - where the kernel lists the cards
+ * @returns {Array<{card: string, vendor: string, device: string, driver: string, renderNode: string, hasDisplay: boolean, name: string, label: string, rank: number, vaDriver: string|null, isVirtual: boolean}>}
  */
-export function detectGPUs() {
+export function detectGPUs(drmDir = '/sys/class/drm') {
   const gpus = [];
   try {
-    const drmEntries = fs.readdirSync('/sys/class/drm');
+    const drmEntries = fs.readdirSync(drmDir);
     const cards = drmEntries.filter(d => /^card\d+$/.test(d));
     for (const card of cards) {
-      const devPath = `/sys/class/drm/${card}/device`;
+      const devPath = `${drmDir}/${card}/device`;
       let vendor, device, driver;
       try {
         vendor = fs.readFileSync(`${devPath}/vendor`, 'utf8').trim();
@@ -42,7 +49,7 @@ export function detectGPUs() {
       let renderNode = null;
       for (const rn of drmEntries.filter(d => d.startsWith('renderD'))) {
         try {
-          if (fs.realpathSync(`/sys/class/drm/${rn}/device`) === cardRealPath) {
+          if (fs.realpathSync(`${drmDir}/${rn}/device`) === cardRealPath) {
             renderNode = `/dev/dri/${rn}`;
             break;
           }
@@ -54,7 +61,7 @@ export function detectGPUs() {
         d.startsWith(`${card}-`) && /-(DP|HDMI|eDP|VGA|DVI|DSI|LVDS)/.test(d)
       );
 
-      const info = GPU_VENDORS[vendor] || { name: 'unknown', label: vendor, rank: 0, vaDriver: null };
+      const info = GPU_VENDORS[vendor] || { name: 'unknown', label: vendor, rank: 0, vaDriver: null, isVirtual: false };
       gpus.push({ card, vendor, device, driver, renderNode, hasDisplay, ...info });
     }
   } catch (_) {}
@@ -80,6 +87,15 @@ export function selectGPU(gpus, preference) {
     return gpus.find(g => g.renderNode === preference) || null;
   }
   return gpus.find(g => g.name === preference.toLowerCase()) || null;
+}
+
+/**
+ * True when the browser has to draw in software on this GPU.
+ * XIBOPLAYER_FORCE_GPU=1 is for a virtual GPU that does work (virgl).
+ * @param {object|null} gpu - From selectGPU()
+ */
+export function needsSoftwareRendering(gpu) {
+  return Boolean(gpu?.isVirtual) && process.env.XIBOPLAYER_FORCE_GPU !== '1';
 }
 
 /**
@@ -112,31 +128,38 @@ export function getMemoryTuning() {
  *
  * @param {object} [options]
  * @param {string} [options.gpuPreference='auto'] - GPU selection preference
- * @returns {{gpu: object|null, memory: object, flags: string[], env: object}}
+ * @param {string} [options.drmDir] - see detectGPUs()
+ * @returns {{gpu: object|null, software: boolean, memory: object, flags: string[], env: object}}
  */
 export function getHardwareConfig(options = {}) {
-  const gpus = detectGPUs();
+  const gpus = detectGPUs(options.drmDir);
   const gpu = gpus.length > 0 ? selectGPU(gpus, options.gpuPreference) : null;
   const memory = getMemoryTuning();
 
+  const software = needsSoftwareRendering(gpu);
+
   const flags = [
-    '--ignore-gpu-blocklist',
-    '--enable-gpu-rasterization',
-    '--enable-zero-copy',
+    ...(software
+      ? ['--disable-gpu', '--disable-gpu-compositing', '--disable-gpu-rasterization']
+      : [
+          '--ignore-gpu-blocklist',
+          '--enable-gpu-rasterization',
+          '--enable-zero-copy',
+          '--enable-features=CanvasOopRasterization,VaapiVideoDecoder,VaapiVideoEncoder',
+        ]),
     `--num-raster-threads=${memory.rasterThreads}`,
     `--js-flags=--max-old-space-size=${memory.maxOldSpaceMB}`,
     '--default-tile-width=512',
     '--default-tile-height=512',
     '--renderer-process-limit=1',
     '--gpu-rasterization-msaa-sample-count=0',
-    '--enable-features=CanvasOopRasterization,VaapiVideoDecoder,VaapiVideoEncoder',
     '--disable-gpu-watchdog',
     '--disable-background-timer-throttling',
   ];
 
   const env = {};
 
-  if (gpu) {
+  if (gpu && !software) {
     flags.push(`--render-node-override=${gpu.renderNode}`);
     if (gpu.vaDriver) {
       env.LIBVA_DRIVER_NAME = gpu.vaDriver;
@@ -146,6 +169,7 @@ export function getHardwareConfig(options = {}) {
   return {
     gpus,
     gpu,
+    software,
     memory,
     flags,
     env,
