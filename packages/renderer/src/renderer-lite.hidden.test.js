@@ -123,8 +123,8 @@ describe('Widgets that nobody sees', () => {
       await renderer.renderLayout(xlf, 1);
       await picturesLoadedAfter(late);
     };
-    const isSeen = (id) => {
-      const { visibility, opacity } = elementOf(id).style;
+    const isSeen = (id, region) => {
+      const { visibility, opacity } = elementOf(id, region).style;
       return visibility === 'visible' && opacity === '1';
     };
 
@@ -175,16 +175,7 @@ describe('Widgets that nobody sees', () => {
       ['stays on the last page of a PDF', 30, [2, 3]],
       ['shows a PDF again while its time is not over', 60, [2, 3, 1, 2, 3]],
     ])('%s', async (_, duration, seen) => {
-      const pages = [];
-      vi.spyOn(Object.getPrototypeOf(document.createElement('canvas')), 'getContext').mockReturnValue({ clearRect() {} });
-      window.pdfjsLib = { getDocument: () => ({ destroy: async () => {}, promise: Promise.resolve({
-        numPages: 3,
-        getPage: async (number) => ({
-          getViewport: () => ({ width: 100, height: 100 }),
-          render: () => { pages.push(number); return { promise: Promise.resolve(), cancel() {} }; },
-          cleanup() {},
-        }),
-      }) }) };
+      const { pages } = pdfPages();
       await play(layoutOf([[media('m1', 'pdf', 30)]], duration));
       pages.length = 0;
       await vi.advanceTimersByTimeAsync(90000);
@@ -199,6 +190,176 @@ describe('Widgets that nobody sees', () => {
       await renderer.renderOverlay(layoutOf([[media('m7', 'image', 4), media('m8', 'image', 4)]]), 9);
       await vi.advanceTimersByTimeAsync(8100); // the time of the layout is over, its timer has not run
       expect(started).toEqual(['m7', 'm8', 'm7']);
+    });
+
+    const pdfPages = () => {
+      const pages = [];
+      const page = { drawn: () => {}, cancel: vi.fn() };
+      vi.spyOn(Object.getPrototypeOf(document.createElement('canvas')), 'getContext').mockReturnValue({ clearRect() {} });
+      window.pdfjsLib = { getDocument: () => ({ destroy: async () => {}, promise: Promise.resolve({
+        numPages: 3,
+        getPage: async (number) => ({
+          getViewport: () => ({ width: 100, height: 100 }),
+          render: () => {
+            pages.push(number);
+            return { promise: pages.slow ? new Promise((resolve) => { page.drawn = resolve; }) : Promise.resolve(), cancel: page.cancel };
+          },
+          cleanup() {},
+        }),
+      }) }) };
+      return { pages, page };
+    };
+
+    it.each([
+      ['the only widget of a region', [[media('m1', 'image', 60)]], ['+m1', '-m1', 'end']],
+      ['a widget in the middle of its turn', [[media('m1', 'image', 10), media('m2', 'image', 60)]], ['+m1', '-m1', '+m2', '-m2', 'end']],
+      ['the widgets of all regions', [[media('m1', 'image', 60)], [media('m2', 'image', 60)]], ['+m1', '+m2', '-m1', '-m2', 'end']],
+    ])('ends the play of %s', async (_, regions, seen) => {
+      await play(layoutOf(regions, 25));
+      await vi.advanceTimersByTimeAsync(25000);
+      expect(events).toEqual(seen);
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(events).toEqual(seen);
+      expect(isSeen(seen.at(-2).slice(1), `r${regions.length}`)).toBe(true);
+    });
+
+    it('starts no widget when a longer duration is known only after its end', async () => {
+      html = { m5: '' };
+      await play(layoutOf([[media('m1', 'image', 10), media('m2', 'image', 10)], [media('m5', 'text', 20)]]));
+      await vi.advanceTimersByTimeAsync(15000);
+      renderer._handleWidgetExtendDuration({ widgetId: 'm2', duration: 30 });
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(events.at(-1)).toBe('end');
+      renderer._parseDurationComments('<!-- DURATION=60 -->', renderer.regions.get('r2').widgets[0]);
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(events.filter((event) => event.startsWith('+'))).toEqual(['+m1', '+m5', '+m2']);
+      expect(events.at(-1)).toBe('end');
+      expect(isSeen('m2')).toBe(true);
+    });
+
+    it('ends the plays of all the widgets of a canvas', async () => {
+      const canvas = layoutOf([[media('m1', 'image', 10), media('m2', 'image', 60)]], 25).replace('<region ', '<region type="canvas" ');
+      await play(canvas);
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(events).toEqual(['+m1', '+m2', '-m1', '-m2', 'end']);
+      expect([isSeen('m1'), isSeen('m2')]).toEqual([true, true]);
+    });
+
+    it('has no second play of its widgets when the next layout is shown', async () => {
+      await play(layoutOf([[media('m1', 'image', 60)]], 25));
+      await vi.advanceTimersByTimeAsync(40000);
+      events.length = 0;
+      await renderer.renderLayout(layoutOf([[media('m9', 'image', 60)]], 25), 2);
+      expect(events).toEqual(['+m9']);
+    });
+
+    it('stays on the page of a PDF at which it ended', async () => {
+      const { pages } = pdfPages();
+      await play(layoutOf([[media('m1', 'pdf', 30)]], 15));
+      pages.length = 0;
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(pages).toEqual([2]);
+    });
+
+    it('finishes the page of a PDF that is being drawn', async () => {
+      const { pages, page } = pdfPages();
+      await play(layoutOf([[media('m1', 'pdf', 30)]], 15));
+      pages.slow = true;
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(page.cancel).not.toHaveBeenCalled();
+      page.drawn();
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(pages.slice(-2)).toEqual([1, 2]);
+    });
+
+    it('starts a PDF again from its first page when it is played again', async () => {
+      const { pages } = pdfPages();
+      const xlf = layoutOf([[media('m1', 'pdf', 30)]], 15);
+      await play(xlf);
+      await vi.advanceTimersByTimeAsync(20000);
+      pages.length = events.length = 0;
+      await renderer.renderLayout(xlf, 1);
+      await picturesLoadedAfter(0);
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(pages).toEqual([1, 2]);
+      expect(events).toEqual(['+m1', '-m1', 'end']);
+    });
+
+    it('holds a video at its picture, without sound, until it is played again', async () => {
+      const xlf = layoutOf([[media('m1', 'video', 60, '<loop>1</loop>')]], 25);
+      await play(xlf);
+      const video = elementOf('m1');
+      for (const type of ['loadedmetadata', 'loadeddata', 'canplay', 'playing']) video.dispatchEvent(new Event(type));
+      await vi.advanceTimersByTimeAsync(24000);
+      expect(paused).not.toContain(video);
+      video.currentTime = 24;
+      video.play = vi.fn(async () => {});
+
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(events).toEqual(['+m1', '-m1', 'end']);
+      expect(paused).toContain(video);
+      expect(video.play).not.toHaveBeenCalled();
+      expect(video.currentTime).toBe(24);
+      expect(video.getAttribute('src')).toBeTruthy();
+      expect(isSeen('m1')).toBe(true);
+
+      await renderer.renderLayout(xlf, 1);
+      expect(video.play).toHaveBeenCalled();
+      expect(video.currentTime).toBe(0);
+    });
+
+    it('stops a sound that is played again and again', async () => {
+      await play(layoutOf([[media('m1', 'audio', 60, '<loop>1</loop>')]], 25));
+      const audio = elementOf('m1').querySelector('audio');
+      audio.dispatchEvent(new Event('playing'));
+      await vi.advanceTimersByTimeAsync(24000);
+      expect(paused).not.toContain(audio);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(paused).toContain(audio);
+    });
+
+    it.each(['widgetExpire', 'widgetExtendDuration', 'widgetSetDuration'])('starts no widget when a page asks for %s', async (what) => {
+      await play(layoutOf([[media('m1', 'image', 60), media('m2', 'image', 60)]], 25));
+      await vi.advanceTimersByTimeAsync(30000);
+      renderer.emit(what, { widgetId: 'm1', duration: 5 });
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(events).toEqual(['+m1', '-m1', 'end']);
+      expect(isSeen('m1')).toBe(true);
+    });
+
+    it('starts nothing when the pause of the player ends', async () => {
+      await play(layoutOf([[media('m1', 'video', 60)], [media('m2', 'image', 60)]], 25));
+      elementOf('m1').dispatchEvent(new Event('playing'));
+      renderer.pause();
+      await vi.advanceTimersByTimeAsync(40000);
+      const video = elementOf('m1');
+      video.play = vi.fn(async () => {});
+      renderer.resume();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(video.play).not.toHaveBeenCalled();
+      expect(events).toEqual(['+m1', '+m2', '-m1', '-m2', 'end']);
+    });
+
+    it('ends once although the duration of a widget is known only later', async () => {
+      await play(layoutOf([[media('m1', 'text', 20)]]));
+      await vi.advanceTimersByTimeAsync(30000);
+      renderer._parseDurationComments('<!-- DURATION=60 -->', renderer.regions.get('r1').widgets[0]);
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(events.filter((event) => event === 'end')).toHaveLength(1);
+    });
+
+    it('does not hold a drawer, nor a widget that somebody asks for', async () => {
+      const drawer = `<drawer id="d1" width="400" height="300" top="0" left="0">${media('m7', 'image', 10)}${media('m8', 'image', 10)}</drawer></layout>`;
+      await play(layoutOf([[media('m1', 'image', 60), media('m2', 'image', 60)]], 25).replace('</layout>', drawer));
+      await vi.advanceTimersByTimeAsync(20000);
+      renderer.navigateToWidget('m7');
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(events).toEqual(['+m1', '+m7', '-m1', 'end', '-m7', '+m8', '-m8']);
+
+      renderer.navigateToWidget('m2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.at(-1)).toBe('+m2');
+      expect(isSeen('m2')).toBe(true);
     });
   });
 

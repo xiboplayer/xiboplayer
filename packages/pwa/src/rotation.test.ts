@@ -224,6 +224,24 @@ describe('Rotation', () => {
     expect(started()).toEqual([1, 1, 1, 1]);
   });
 
+  it('ends the plays with the layout, and starts new ones when it plays again', async () => {
+    arrive(1); arrive(2, 'layout');
+    await start(1, 2);
+    const { renderer } = player, seen: string[] = [];
+    const begin = Date.now() - 1000;
+    for (const type of ['layoutStart', 'widgetStart', 'widgetEnd', 'layoutEnd']) {
+      renderer.on(type, () => seen.push(`${type} ${Math.round((Date.now() - begin) / 1000)}`));
+    }
+    await seconds(8);
+    fake.slow = 2; // the next layout is looked for in the store, and is not ready
+    await seconds(20);
+    const again = Number(seen[2]?.split(' ')[1]);
+    expect(again).toBeGreaterThan(10);
+    expect(seen.slice(0, 6)).toEqual([
+      'widgetEnd 10', 'layoutEnd 10', `layoutStart ${again}`, `widgetStart ${again}`, `widgetEnd ${again + 10}`, `layoutEnd ${again + 10}`,
+    ]);
+  });
+
   it('starts with a layout that is ready when the first one is not', async () => {
     arrive(2, 'layout'); arrive(3);
     await start(2, 3);

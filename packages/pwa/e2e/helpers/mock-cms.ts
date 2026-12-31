@@ -12,7 +12,7 @@
 import type { Page, Route } from '@playwright/test';
 
 /** SOAP envelope wrapper */
-function soapEnvelope(body: string): string {
+export function soapEnvelope(body: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
   <soap:Body>${body}</soap:Body>

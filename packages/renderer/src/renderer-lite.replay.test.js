@@ -64,6 +64,25 @@ describe('next round of the playing layout', () => {
     expect(events).toEqual([]);
   });
 
+  it('leaves the picture of the last round still, with its plays ended', async () => {
+    for (const type of ['widgetStart', 'widgetEnd']) renderer.on(type, ({ widgetId }) => events.push([type, widgetId]));
+    const [first] = videos();
+    expect(playing.has(first)).toBe(true);
+    await pass(5000);
+    await prepare();
+    await pass(8000);
+    expect(playing.has(first)).toBe(false);
+    expect(first.style.visibility).toBe('visible');
+    expect(events).toEqual([['widgetEnd', 'm1'], ['end', 1]]);
+
+    events.length = 0;
+    renderer.showLayout(1);
+    await pass(0);
+    load();
+    await pass(5000);
+    expect(events).toEqual([['start', 1], ['widgetStart', 'm1'], ['widgetEnd', 'm1'], ['end', 1]]);
+  });
+
   it('starts with new elements when it is shown, for the whole duration', async () => {
     await pass(5000);
     await prepare();
