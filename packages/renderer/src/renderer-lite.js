@@ -1052,10 +1052,7 @@ export class RendererLite {
           this._layoutTimerDurationMs = remainingMs;
           this.layoutTimer = setTimeout(() => {
             this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout.duration}s)`);
-            if (this.currentLayoutId) {
-              this.layoutEndEmitted = true;
-              this.emit('layoutEnd', this.currentLayoutId);
-            }
+            this._endLayoutTime();
           }, remainingMs);
           this.log.info(`All video durations resolved — deferred timer started: ${(remainingMs / 1000).toFixed(1)}s remaining (waited ${(elapsed / 1000).toFixed(1)}s for metadata)`);
         }
@@ -1067,10 +1064,7 @@ export class RendererLite {
         const remainingMs = Math.max(1000, this.currentLayout.duration * 1000 - elapsed);
         this.layoutTimer = setTimeout(() => {
           this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout.duration}s)`);
-          if (this.currentLayoutId) {
-            this.layoutEndEmitted = true;
-            this.emit('layoutEnd', this.currentLayoutId);
-          }
+          this._endLayoutTime();
         }, remainingMs);
 
         this.log.info(`Layout timer adjusted to ${(remainingMs / 1000).toFixed(1)}s remaining (elapsed ${(elapsed / 1000).toFixed(1)}s of ${this.currentLayout.duration}s)`);
@@ -1543,6 +1537,7 @@ export class RendererLite {
       return;
     }
     const { regionId, region, widgetIndex, regionMap } = found;
+    if (this._isResting(region)) return;
     this.log.info(`XIC widgetExpire: widget=${widgetId} region=${regionId}`);
     if (region.timer) {
       clearTimeout(region.timer);
@@ -1563,6 +1558,7 @@ export class RendererLite {
       return;
     }
     const { regionId, region } = found;
+    if (this._isResting(region)) return;
     this.log.info(`XIC widgetExtendDuration: widget=${widgetId} +${duration}s`);
     if (region.timer) {
       clearTimeout(region.timer);
@@ -1586,6 +1582,7 @@ export class RendererLite {
       return;
     }
     const { regionId, region } = found;
+    if (this._isResting(region)) return;
     this.log.info(`XIC widgetSetDuration: widget=${widgetId} ${duration}s`);
     if (region.timer) {
       clearTimeout(region.timer);
@@ -2358,11 +2355,26 @@ export class RendererLite {
     this._layoutTimerDurationMs = layoutDurationMs;
     this.layoutTimer = setTimeout(() => {
       this.log.info(`Layout ${layoutId} duration expired (${layout.duration}s)`);
-      if (this.currentLayoutId) {
-        this.layoutEndEmitted = true;
-        this.emit('layoutEnd', this.currentLayoutId);
-      }
+      this._endLayoutTime();
     }, layoutDurationMs);
+  }
+
+  /**
+   * The time of the layout is over. It rests until the next one is shown or it starts again: its last
+   * picture stays, without sound, and the plays of its widgets end now. Drawers go on.
+   */
+  _endLayoutTime() {
+    if (!this.currentLayoutId || this.layoutEndEmitted) return;
+    const regions = new Map([...this.regions].filter(([, region]) => !region.isDrawer));
+    this._clearRegionTimers(regions);
+    this._stopAllRegionWidgets(regions, (regionId, index) => this.stopWidget(regionId, index, true));
+    this.layoutEndEmitted = true;
+    this.emit('layoutEnd', this.currentLayoutId);
+  }
+
+  /** Whether a region only shows its last picture, because the time of the layout is over */
+  _isResting(region) {
+    return this.layoutEndEmitted && !region.isDrawer && this.regions.get(region.config?.id) === region;
   }
 
   /**
@@ -2594,7 +2606,7 @@ export class RendererLite {
     }
 
     const audioEl = widgetElement.querySelector('audio');
-    if (audioEl && widget.options.loop !== '1') audioEl.pause();
+    if (audioEl && (keepPicture || widget.options.loop !== '1')) audioEl.pause();
 
     // Remove audio event listeners
     if (audioEl?._eventCleanup) {
@@ -2609,7 +2621,7 @@ export class RendererLite {
 
     // Stop PDF page cycling timers
     if (widgetElement._pdfCleanup) {
-      widgetElement._pdfCleanup();
+      widgetElement._pdfCleanup(keepPicture);
     }
 
     // Stop embedded widget iframes (HLS live streams, webcams, etc.)
@@ -3581,13 +3593,13 @@ export class RendererLite {
       await cyclePage();
 
       // Pause: stop page cycling (called by _hideWidget during region cycling / replay)
-      // Returns a promise that resolves when the active render is fully cancelled.
+      // A page that stays on the screen is drawn to its end; else the active render is cancelled.
       let cancelPromise = null;
-      container._pdfCleanup = () => {
+      container._pdfCleanup = (keepPicture = false) => {
         stopped = true;
         if (cycleTimer) clearTimeout(cycleTimer);
         cycleTimer = null;
-        if (activeRenderTask) {
+        if (activeRenderTask && !keepPicture) {
           const task = activeRenderTask;
           activeRenderTask = null;
           task.cancel();
@@ -5035,11 +5047,10 @@ export class RendererLite {
     if (!this._paused) return;
     this._paused = false;
 
-    // Resume all video/audio
-    this._forEachMedia(el => el.play().catch(() => {}));
-
-    // Restart region widget cycling (re-enters cycle from current widget)
-    for (const [regionId] of this.regions) {
+    // Resume all video/audio, and restart region widget cycling (re-enters cycle from current widget)
+    const regions = new Map([...this.regions].filter(([, region]) => !this._isResting(region)));
+    this._forEachMedia(el => el.play().catch(() => {}), regions);
+    for (const regionId of regions.keys()) {
       this.startRegion(regionId);
     }
 
@@ -5048,10 +5059,10 @@ export class RendererLite {
   }
 
   /**
-   * Apply a function to every video/audio element in all regions.
+   * Apply a function to every video/audio element in the regions, by default in all.
    */
-  _forEachMedia(fn) {
-    for (const [, region] of this.regions) {
+  _forEachMedia(fn, regions = this.regions) {
+    for (const [, region] of regions) {
       region.element?.querySelectorAll('video, audio').forEach(fn);
     }
   }
