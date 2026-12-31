@@ -11,7 +11,9 @@ import { advertiseSyncService, discoverSyncLead } from './discovery.js';
 import { startServer } from './proxy.js';
 
 // No multicast traffic from a test
-vi.mock('./discovery.js', () => ({ getLanIp: vi.fn(), discoverSyncLead: vi.fn(), advertiseSyncService: vi.fn() }));
+vi.mock('./discovery.js', () => ({
+  getLanIp: vi.fn(), getLanIps: () => [], discoverSyncLead: vi.fn(), advertiseSyncService: vi.fn(() => ({ stop: vi.fn() })),
+}));
 
 const TLS = 'NODE_TLS_REJECT_UNAUTHORIZED';
 let savedTls, log, server;
@@ -73,7 +75,7 @@ describe('startServer', () => {
   it.each([[undefined], [false]])('checks certificates when relaxSslCerts is %s', async (relaxSslCerts) => {
     await start({ relaxSslCerts });
     expect(process.env[TLS]).toBeUndefined();
-    expect(messages('warning')).toEqual([]);
+    expect(messages('warning').filter((m) => m.includes('certificates'))).toEqual([]);
   });
 
   it.each([

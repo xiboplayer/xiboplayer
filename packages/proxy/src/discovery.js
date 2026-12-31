@@ -18,20 +18,22 @@ const SERVICE_TYPE = 'xibo-sync';
 const SKIP_IFACE_PREFIXES = ['docker', 'br-', 'veth', 'virbr', 'tun', 'tap'];
 
 /**
+ * The IPv4 addresses of this machine on the network, without Docker and VPNs.
+ * @returns {string[]}
+ */
+export function getLanIps() {
+  return Object.entries(os.networkInterfaces())
+    .filter(([name]) => !SKIP_IFACE_PREFIXES.some((p) => name.startsWith(p)))
+    .flatMap(([, addrs]) => addrs.filter((addr) => addr.family === 'IPv4' && !addr.internal))
+    .map((addr) => addr.address);
+}
+
+/**
  * Get the first non-internal, non-Docker IPv4 address.
  * @returns {string} LAN IP or empty string
  */
 export function getLanIp() {
-  const ifaces = os.networkInterfaces();
-  for (const [name, addrs] of Object.entries(ifaces)) {
-    if (SKIP_IFACE_PREFIXES.some((p) => name.startsWith(p))) continue;
-    for (const addr of addrs) {
-      if (addr.family === 'IPv4' && !addr.internal) {
-        return addr.address;
-      }
-    }
-  }
-  return '';
+  return getLanIps()[0] || '';
 }
 
 /**

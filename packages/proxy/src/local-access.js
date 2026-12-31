@@ -11,7 +11,7 @@
 
 import { PLAYER_API } from '@xiboplayer/utils';
 
-function isLoopbackAddress(address) {
+export function isLoopbackAddress(address) {
   const ip = (address || '').replace(/^::ffff:/i, '');
   return ip === '::1' || ip.startsWith('127.');
 }

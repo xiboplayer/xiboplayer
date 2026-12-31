@@ -286,7 +286,7 @@ All other defaults (kiosk mode, fullscreen, hidden cursor, WARNING log level) ap
 }
 ```
 
-The lead automatically binds to `0.0.0.0` when `sync.isLead` is true. The CMS provides `syncGroup`, `syncGroupId`, `syncPublisherPort`, `syncSwitchDelay`, and `syncVideoPauseDelay` via the sync group settings. Local config only needs display-specific fields: `topology`, `choreography`, `staggerMs`, and grid dimensions.
+While `sync.isLead` is true, the lead's relay is reachable from the network on `syncPublisherPort`; a change of lead in the CMS needs no restart. The CMS provides `syncGroup`, `syncGroupId`, `syncPublisherPort`, `syncSwitchDelay`, and `syncVideoPauseDelay` via the sync group settings. Local config only needs display-specific fields: `topology`, `choreography`, `staggerMs`, and grid dimensions.
 
 ## Example: Video Wall Follower (v0.7.1)
 
