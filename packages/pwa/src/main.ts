@@ -27,6 +27,7 @@ import { OverlayManager } from './overlays.js';
 import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 import { LayoutRenewal } from './layout-renewal.js';
+import { VideoRecovery, type VideoError } from './video-recovery.js';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_DATE__: string;
@@ -35,6 +36,7 @@ const log = createLogger('PWA');
 
 // ContentStore key prefix — mirrors PLAYER_API without leading slash
 const STORE_PREFIX = PLAYER_API.slice(1);
+const mediaStoreKey = (storedAs: string) => `${STORE_PREFIX}/media/file/${storedAs}`;
 
 // Dynamic base path — same build serves /player/pwa/, /player/pwa-xmds/, /player/pwa-xlr/
 const PLAYER_BASE = new URL('./', window.location.href).pathname.replace(/\/$/, '');
@@ -125,6 +127,31 @@ class PwaPlayer {
       await this.renderer.renderLayout(xlf, layoutId);
     },
     immediately: () => this.displaySettings?.getSetting('expireModifiedLayouts') === true,
+  });
+  /** Videos that stop with an error */
+  private readonly videoRecovery = new VideoRecovery({
+    missingChunks: async (file) => {
+      const resp = await fetch(`/store/missing-chunks/${mediaStoreKey(file)}`);
+      if (!resp.ok) throw new Error(`/store/missing-chunks: HTTP ${resp.status}`);
+      return (await resp.json()).missing;
+    },
+    downloadMissing: async (file) => {
+      // Not complete any more, so that it is downloaded; the chunks on the disk are kept
+      await this.postToStore('unmark-complete', { storeKey: mediaStoreKey(file) });
+      await this.core.collectNow();
+    },
+    canDownload: () => this.canDownloadNow(),
+    downloadAgain: async (file, layoutId) => {
+      await this.postToStore('delete', { files: [{ key: mediaStoreKey(file) }] });
+      this.renderer.mediaFileReplaced(file);
+      if (layoutId && layoutId === this.core.getCurrentLayoutId()) {
+        this.core.setPendingLayout(layoutId, [file]);
+      }
+      this.core.collectNow().catch((err: any) => {
+        log.error(`Failed to trigger re-download for ${file}:`, err.message);
+      });
+    },
+    reload: (video, from) => this.renderer.reloadVideo(video, from),
   });
   private datasourceClient: DatasourceClient | null = null; // Shared xp:datasource cache (#235 G9)
   private _datasourceBridge: { destroy(): void; stats(): { subscribers: number } } | null = null;
@@ -1683,6 +1710,7 @@ class PwaPlayer {
       // Pass saveAs string for media files (matches pendingLayouts entries)
       const saveAs = this._fileIdToSaveAs.get(fileId) || fileId;
       this._cachedMediaKeys.add(saveAs);
+      this.videoRecovery.downloaded(saveAs);
       this.core.notifyMediaReady(saveAs, fileType);
     } else {
       // Dependencies, widgets, datasets — track by storeKey
@@ -2193,46 +2221,28 @@ class PwaPlayer {
       }
     });
 
-    // Handle video playback errors — re-download only missing chunks
-    this.renderer.on('videoError', async ({ storedAs }: any) => {
-      if (!storedAs) return;
-      const storeKey = `${PLAYER_API.slice(1)}/media/file/${storedAs}`;
-      try {
-        const resp = await fetch(`/store/missing-chunks/${storeKey}`);
-        const { missing } = await resp.json();
-        if (missing.length === 0) {
-          log.warn(`Video ${storedAs}: corrupt file (all chunks present), deleting for re-download`);
-          await fetch('/store/delete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ files: [{ key: storeKey }] }),
-          });
-          const layoutId = this.core.getCurrentLayoutId();
-          if (layoutId) {
-            this.core.setPendingLayout(layoutId, [storedAs]);
-          }
-          this.core.collectNow().catch((err: any) => {
-            log.error(`Failed to trigger re-download for ${storedAs}:`, err.message);
-          });
-          return;
-        }
-        log.warn(`Video ${storedAs}: ${missing.length} missing chunks (${missing.join(', ')}), re-downloading`);
-
-        // Unmark completion (keeps existing chunks on disk) so HEAD returns 404
-        await fetch('/store/unmark-complete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ storeKey }),
-        });
-
-        // Trigger collection — enqueueFile will populate skipChunks for existing chunks
-        this.core.collectNow().catch((err: any) => {
-          log.error(`Failed to trigger re-download for ${storedAs}:`, err.message);
-        });
-      } catch (err: any) {
-        log.error(`Failed to check/re-download ${storedAs}:`, err.message);
-      }
+    this.renderer.on('videoError', (error: VideoError) => {
+      if (error.storedAs) this.videoRecovery.failed(error);
     });
+    this.renderer.on('videoProgress', ({ storedAs, video, currentTime, ended }: any) => {
+      this.videoRecovery.played(storedAs, video, currentTime, ended);
+    });
+  }
+
+  /** Whether the CMS can be reached is known only after a collection */
+  private async canDownloadNow(): Promise<boolean> {
+    if (this.core.isOffline() || this.core.isCollecting()) return false;
+    await this.core.collectNow();
+    return !this.core.isInOfflineMode() && (this.displaySettings?.isInDownloadWindow() ?? true);
+  }
+
+  private async postToStore(action: string, body: object): Promise<void> {
+    const resp = await fetch(`/store/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) throw new Error(`/store/${action}: HTTP ${resp.status}`);
   }
 
   /**
