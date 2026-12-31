@@ -91,6 +91,7 @@ export class PwaPlayer {
     () => this.displaySettings?.getSetting('notifyCurrentLayout') !== false,
   );
   private _widgetUpdated = new Map<string, number>(); // layout/region/widget → CMS date of its data (SOAP)
+  private _missingWidgets = new Set<string>(); // layout/region/widget → its HTML is being asked for
   private displaySettings: any = null;
   private currentScheduleId: number = 0; // Schedule event of the layout being played, for stats
   private scheduledLayoutIds: Set<number> = new Set(); // Layout IDs from current schedule
@@ -257,8 +258,10 @@ export class PwaPlayer {
             log.error(`Failed to check widget HTML for ${widget.id}:`, error);
           }
 
+          // The renderer shows what there is and asks again later: a layout does not wait for the CMS
+          if (widget.render === 'html') this.fetchMissingWidgetHtml(widget);
+
           // Fallback to widget.raw (XLF template)
-          log.warn(`Using widget.raw fallback for ${widget.id}`);
           return widget.raw || '';
         }
       }
@@ -2485,25 +2488,7 @@ export class PwaPlayer {
           fetchPromises.push(
             (async () => {
               try {
-                // Check ContentStore for existing widget HTML
-                const storeId = `${layoutId}/${regionId}/${widgetId}`;
-                let html: string | null = null;
-
-                const existing = await store.get(`${STORE_PREFIX}/widgets`, storeId);
-                if (existing) {
-                  html = await existing.text();
-                  log.debug(`Found cached widget HTML for ${type} ${widgetId}`);
-                }
-
-                if (!html) {
-                  html = stampWidgetHtml(await this.xmds.getResource(layoutId, regionId, widgetId),
-                    this._widgetUpdated.get(storeId));
-                  log.debug(`Retrieved widget HTML for ${type} ${widgetId} from CMS`);
-                }
-                // Always process: injects <base> tag, rewrites IC hostAddress.
-                // cacheWidgetHtml is idempotent — already-rewritten URLs won't re-match.
-                const result = await cacheWidgetHtml(layoutId, regionId, widgetId, html);
-                html = result.html;
+                const html = await this.loadWidgetHtml(layoutId, regionId!, widgetId!);
 
                 // Update raw content in XLF
                 const rawEl = mediaEl.querySelector('raw');
@@ -2527,6 +2512,44 @@ export class PwaPlayer {
       log.info(`Fetching ${fetchPromises.length} widget HTML resources in parallel...`);
       await Promise.all(fetchPromises);
       log.debug('All widget HTML fetched');
+    }
+  }
+
+  /**
+   * Get the HTML of one widget, from the store or else from the CMS, and store it as the player shows it
+   */
+  private async loadWidgetHtml(layoutId: number | string, regionId: string, widgetId: string): Promise<string> {
+    // Check ContentStore for existing widget HTML
+    const storeId = `${layoutId}/${regionId}/${widgetId}`;
+    let html: string | null = null;
+
+    const existing = await store.get(`${STORE_PREFIX}/widgets`, storeId);
+    if (existing) {
+      html = await existing.text();
+      log.debug(`Found cached widget HTML for widget ${widgetId}`);
+    }
+
+    if (!html) {
+      html = stampWidgetHtml(await this.xmds.getResource(layoutId, regionId, widgetId),
+        this._widgetUpdated.get(storeId));
+      log.debug(`Retrieved HTML of widget ${widgetId} from CMS`);
+    }
+    // Always process: injects <base> tag, rewrites IC hostAddress.
+    // cacheWidgetHtml is idempotent — already-rewritten URLs won't re-match.
+    return (await cacheWidgetHtml(layoutId, regionId, widgetId, html)).html;
+  }
+
+  /** Ask the CMS for the HTML of a widget on the screen that has none, once at a time */
+  private async fetchMissingWidgetHtml(widget: any) {
+    const storeId = `${widget.layoutId}/${widget.regionId}/${widget.id}`;
+    if (this._missingWidgets.has(storeId)) return;
+    this._missingWidgets.add(storeId);
+    try {
+      widget.raw = await this.loadWidgetHtml(widget.layoutId, widget.regionId, widget.id);
+    } catch (error) {
+      log.warn(`Failed to get the HTML of widget ${widget.id}:`, error);
+    } finally {
+      this._missingWidgets.delete(storeId);
     }
   }
 
