@@ -17,12 +17,19 @@ const fake = vi.hoisted(() => ({
   slow: 0, // seconds to read a file
   widget: null as (() => Promise<string>) | null, // what the CMS answers for the page of a widget
   sync: undefined as object | undefined, // the group of displays that show the same
+  required: [] as any[], // the files that the CMS wants on the display
+  downloads: new Map<string, { resolve: (file: object) => void; reject: (error: Error) => void }>(),
+  first: [] as string[], // the downloads that go before all others
+  asked: [] as string[], // what was looked for in the store
 }));
 
 vi.mock('@xiboplayer/cache', async (original) => ({
   ...await original<any>(),
   StoreClient: class {
-    async has(type: string, id: string) { return fake.files.has(`${type}/${id}`); }
+    async has(type: string, id: string) {
+      fake.asked.push(id.split('/').pop()!);
+      return fake.files.has(`${type}/${id}`);
+    }
     async get(type: string, id: string) {
       if (fake.slow) await new Promise((resolve) => setTimeout(resolve, fake.slow * 1000));
       const text = fake.files.get(`${type}/${id}`);
@@ -32,16 +39,31 @@ vi.mock('@xiboplayer/cache', async (original) => ({
     async put() { return true; }
     async list() { return []; }
     async remove() { return {}; }
-    async downloadState() { return null; }
+    async downloadState(key: string, { md5 }: { md5?: string }) {
+      if (key === 'unreadable') throw new Error('Store error');
+      return { complete: fake.files.has(key) && md5 !== 'new', chunks: new Set() };
+    }
   },
   DownloadManager: class {
     prioritizeLayoutFiles() {}
     setMaxFiles() {}
-    getTask() { return null; }
+    getTask(key: string) { return fake.downloads.get(key.split('/')[1]) ?? null; }
     getProgress() { return {}; }
-    removeCompleted() {}
-    enqueueOrderedTasks() {}
-    createTaskBuilder() { return { addFile() {}, build: async () => [] }; }
+    removeCompleted(key: string) { fake.downloads.delete(key.split('/')[1]); }
+    enqueueOrderedTasks(names: any[], first = false) {
+      if (first) fake.first.push(...names.filter(name => typeof name === 'string'));
+    }
+    createTaskBuilder() {
+      const names: string[] = [];
+      return {
+        addFile(file: any) {
+          names.push(String(file.id));
+          const done = new Promise((resolve, reject) => fake.downloads.set(String(file.id), { resolve, reject }));
+          return { state: 'pending', wait: () => done };
+        },
+        build: async () => names,
+      };
+    }
     clear() {}
   },
 }));
@@ -51,8 +73,8 @@ vi.mock('@xiboplayer/xmds', async (original) => ({
   ProtocolDetector: class {
     async detect() {
       const cms: any = {
-        registerDisplay: async () => ({ code: 'READY', settings: {}, checkRf: 'rf', checkSchedule: String(fake.checkSchedule), syncConfig: structuredClone(fake.sync) }),
-        requiredFiles: async () => ({ files: [], purge: [] }),
+        registerDisplay: async () => ({ code: 'READY', settings: {}, checkRf: JSON.stringify(fake.required), checkSchedule: String(fake.checkSchedule), syncConfig: structuredClone(fake.sync) }),
+        requiredFiles: async () => ({ files: structuredClone(fake.required), purge: [] }),
         schedule: async () => structuredClone(fake.schedule),
         getResource: () => fake.widget!(),
       };
@@ -105,6 +127,9 @@ describe('Rotation', () => {
     document.body.innerHTML = '<div id="player-container"></div>';
     fake.files.clear();
     fake.slow = 0;
+    fake.required = [];
+    fake.downloads.clear();
+    fake.first = [];
     (scheduleManager as any)._queuePosition = 0; // the same for all players
     shown = [];
   });
@@ -143,6 +168,35 @@ describe('Rotation', () => {
 
   /** The layouts that started since the last call */
   const started = () => shown.splice(0);
+
+  const css = { type: 'static', id: 'flipclock.css', path: `${PLAYER_API}/dependencies/flipclock.css` };
+  const picture = { type: 'media', id: -300000001, saveAs: 'clock_bg.png', path: `${PLAYER_API}/dependencies/clock_bg.png` };
+
+  /** The description and the page of a layout with a clock arrive */
+  function arriveWithClock(layoutId: number) {
+    arriveWithText(layoutId);
+    const key = `${store}/layouts/${layoutId}`;
+    fake.files.set(key, fake.files.get(key)!.replaceAll('"600"', '"10"'));
+    fake.files.set(`${store}/widgets/${layoutId}/1/${layoutId}1`, `<html><head><link rel="stylesheet" href="${css.path}">
+      <style>.clock { background: url('${picture.path}?v=1') }</style></head><body></body></html>`);
+  }
+
+  const download = (file: any) => fake.downloads.get(String(file.id))!;
+
+  async function downloading(count: number) {
+    while (fake.downloads.size < count) await vi.advanceTimersByTimeAsync(1);
+  }
+
+  async function downloaded(file: any) {
+    fake.files.set(file.path.slice(1), 'file');
+    download(file).resolve({ size: 4 });
+    await seconds(0.5);
+  }
+
+  async function failed(file: any, message = 'Fetch failed: 503') {
+    download(file).reject(new Error(message));
+    await seconds(0.5);
+  }
 
   it('goes on while the picture of another layout is not here', async () => {
     arrive(1); arrive(2, 'layout'); arrive(3);
@@ -371,6 +425,195 @@ describe('Rotation', () => {
     player.core.changeLayout('7', { duration: 600 });
     await seconds(20);
     expect(started()).toEqual([1, 3, 1]);
+  });
+
+  describe('files of the widgets', () => {
+    beforeEach(() => {
+      fake.required = [css, picture];
+      fake.asked = [];
+    });
+
+    it('start before the layout, while the others go on', async () => {
+      arrive(1); arriveWithClock(2); arrive(3);
+      await start(1, 2, 3);
+      await downloading(2);
+      expect(fake.first).toEqual(['flipclock.css', '-300000001']);
+      await seconds(25);
+      expect(started()).toEqual([1, 3, 1]);
+
+      await downloaded(css);
+      await seconds(15);
+      expect(started()).toEqual([3, 1]);
+
+      await downloaded(picture);
+      await seconds(20);
+      expect(started()).toContain(2);
+    });
+
+    it('start the only layout as soon as the last one is here', async () => {
+      arriveWithClock(2);
+      await start(2);
+      await downloading(2);
+      await seconds(60);
+      expect(started()).toEqual([]);
+      await downloaded(css);
+      expect(started()).toEqual([]);
+      await downloaded(picture);
+      expect(started()).toEqual([2]);
+    });
+
+    it('that the CMS lists for the layout count too', async () => {
+      const font = { type: 'media', id: -100000001, saveAs: 'font.woff2', path: `${PLAYER_API}/dependencies/font.woff2` };
+      fake.required = [font];
+      arrive(1); arriveWithClock(2);
+      await start(1, event(2, { dependants: ['font.woff2'] }));
+      await downloading(1);
+      await seconds(25);
+      expect(started()).toEqual([1, 1, 1]);
+      await downloaded(font);
+      await seconds(10);
+      expect(started()).toEqual([2]);
+    });
+
+    it('do not delay a layout when they are here', async () => {
+      arriveWithClock(2);
+      for (const { path } of [css, picture]) fake.files.set(path.slice(1), 'file');
+      await start(2);
+      expect(started()).toEqual([2]);
+    });
+
+    it('do not delay a layout when an older version is here', async () => {
+      fake.required = [{ ...css, md5: 'new' }];
+      arriveWithClock(2);
+      fake.files.set(css.path.slice(1), 'file');
+      await start(2);
+      await downloading(1);
+      expect(started()).toEqual([2]);
+    });
+
+    it('are not looked for when the CMS gave no list', async () => {
+      fake.required = [];
+      arriveWithClock(2);
+      await start(2);
+      expect(started()).toEqual([2]);
+      expect(fake.asked).not.toContain('flipclock.css');
+    });
+
+    it('hold nothing when their download cannot be started', async () => {
+      fake.required = [css, { type: 'media', id: 5, path: '/unreadable' }];
+      arriveWithClock(2);
+      await start(2);
+      await seconds(20);
+      expect(started()).toContain(2);
+    });
+
+    it('that do not exist hold nothing', async () => {
+      arrive(1); arriveWithClock(2);
+      await start(1, 2);
+      await downloading(2);
+      await downloaded(picture);
+      await failed(css, 'Fetch failed: 404');
+      await seconds(20);
+      expect(started()).toEqual([1, 2, 1]);
+    });
+
+    it('that fail hold the layout for five minutes while others play', async () => {
+      fake.required = [css];
+      arrive(1); arriveWithClock(2);
+      await start(1, 2);
+      await downloading(1);
+      await failed(css);
+      await seconds(290);
+      expect(started()).not.toContain(2);
+      await seconds(30);
+      expect(started()).toContain(2);
+    });
+
+    it('that fail do not leave the screen empty', async () => {
+      fake.required = [css];
+      arriveWithClock(2);
+      await start(2);
+      await downloading(1);
+      await seconds(20);
+      expect(started()).toEqual([]);
+      await failed(css);
+      await seconds(1);
+      expect(started()).toEqual([2]);
+    });
+
+    it('that hang do not leave the screen empty', async () => {
+      fake.required = [css];
+      arriveWithClock(2);
+      await start(2);
+      await downloading(1);
+      await seconds(290);
+      expect(started()).toEqual([]);
+      await seconds(15);
+      expect(started()).toEqual([2]);
+    });
+
+    it('that take long hold the layout while others play', async () => {
+      fake.required = [css];
+      arrive(1); arriveWithClock(2);
+      await start(1, 2);
+      await downloading(1);
+      await seconds(700);
+      expect(new Set(started())).toEqual(new Set([1]));
+      await downloaded(css);
+      await seconds(30);
+      expect(started()).toContain(2);
+    });
+
+    it('that fail let another layout that is ready go first', async () => {
+      fake.required = [css];
+      arrive(1); arriveWithClock(2);
+      await start(1, 2);
+      await downloading(1);
+      await failed(css);
+      await seconds(60);
+      expect(new Set(started())).toEqual(new Set([1]));
+    });
+
+    it('do not stop a layout that plays', async () => {
+      fake.required = [];
+      arriveWithClock(2);
+      await start(2);
+      fake.required = [css, picture];
+      await player.core.collect();
+      await downloading(2);
+      await seconds(25);
+      expect(started()).toEqual([2, 2, 2]);
+    });
+
+    it('come before the new version of the layout that plays', async () => {
+      arrive(2);
+      await start(2);
+      await downloading(2);
+      arriveWithClock(2);
+      const xlf = fake.files.get(`${store}/layouts/2`);
+      await seconds(20);
+      expect(started()).toEqual([2, 2, 2]);
+      expect(player.renderer.isLayoutChanged(2, xlf)).toBe(true);
+
+      await downloaded(css);
+      await downloaded(picture);
+      await seconds(10);
+      expect(started()).toEqual([2]);
+      expect(player.renderer.isLayoutChanged(2, xlf)).toBe(false);
+    });
+
+    it('come before an overlay', async () => {
+      arrive(1); arriveWithClock(8);
+      schedule(1);
+      fake.schedule.overlays = [event(8)];
+      await start();
+      await downloading(2);
+      await seconds(5);
+      expect(player.renderer.getActiveOverlays()).toEqual([]);
+      await downloaded(css);
+      await downloaded(picture);
+      expect(player.renderer.getActiveOverlays()).toEqual([8]);
+    });
   });
 
   it('starts no other layout while the next one is being prepared', async () => {
@@ -939,6 +1182,40 @@ describe('Rotation', () => {
       await seconds(3);
       expect(startedAt).toEqual(otherShown);
       expect(player.renderer.currentLayout.duration).toBe(20);
+    });
+
+    it.each(['lead', 'follower'] as const)('shows a layout together with the other display once the files of its widgets are here on the %s', async (role) => {
+      fake.required = [css];
+      arrive(1); arriveWithClock(2);
+      await startAs(role, together(1), together(2));
+      await downloading(1);
+      await seconds(9);
+      if (role === 'follower') other.requestLayoutChange(2);
+      await seconds(5);
+      expect(started()).not.toContain(2);
+
+      await downloaded(css);
+      await seconds(role === 'follower' ? 1 : 15);
+      expect(started()).toContain(2);
+      expect(startedAt).toEqual(otherShown);
+    });
+
+    it('shows the new version of the only layout only when the files of its widgets are here', async () => {
+      fake.required = [css];
+      arrive(2);
+      await startAs('lead', together(2));
+      await downloading(1);
+      arriveWithClock(2);
+      const xlf = fake.files.get(`${store}/layouts/2`);
+      await seconds(12);
+      expect(startedAt).toHaveLength(1);
+      expect(player.renderer.isLayoutChanged(2, xlf)).toBe(true);
+
+      await downloaded(css);
+      await seconds(25); // its page needs a while
+      expect(player.renderer.isLayoutChanged(2, xlf)).toBe(false);
+      expect(startedAt).toHaveLength(2);
+      expect(startedAt).toEqual(otherShown);
     });
 
     it('gives the signal when the lead itself is ready', async () => {

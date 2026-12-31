@@ -1109,6 +1109,17 @@ describe('DownloadQueue - Barrier Support', () => {
       expect(queue.queue[2]).toBe(BARRIER);
       expect(queue.queue[3]).toBe(t3);
     });
+
+    it('should put tasks before those that are queued already', () => {
+      const manager = new DownloadManager({ concurrency: 1 });
+      manager.queue.processQueue = vi.fn();
+      const [film1, film2, style, font] = ['1', '2', '3', '4'].map(id => createMockTask(id));
+
+      manager.enqueueOrderedTasks([film1, BARRIER, film2]);
+      manager.enqueueOrderedTasks([style, font, BARRIER], true);
+
+      expect(manager.queue.queue).toEqual([style, font, film1, BARRIER, film2]);
+    });
   });
 
   describe('processQueue() with barriers', () => {
@@ -1566,6 +1577,30 @@ describe('DownloadQueue: files at the same time', () => {
     expect(started).toEqual(['a:0']);
     queue.urgentChunk('media', 'b', 3);
     expect(started).toEqual(['a:0', 'b:3']);
+  });
+
+  it('goes on with a chunk that a playing video is waiting for when other files are put first', async () => {
+    const { queue, started, file, task } = heldQueue();
+    const [film, style] = ['film', 'style'].map(file);
+    const [other, one] = [task(film, 0), task(film, 1)];
+    queue.active.set('media/film', film);
+    queue.enqueueOrderedTasks([other, one, BARRIER, task(film, 2), task(film, 3)]);
+    queue.urgentChunk('media', 'film', 3);
+    expect(started).toEqual(['film:0', 'film:1']);
+
+    queue.enqueueOrderedTasks([task(style, 0), BARRIER], true);
+    other.finish();
+    one.finish();
+    await vi.waitFor(() => expect(started).toContain('film:3'));
+  });
+
+  it('does not stop the queued files for one that is put first and hangs', () => {
+    const { queue, started, file, task } = heldQueue(1);
+    const [film, style, next] = ['film', 'style', 'next'].map(file);
+    queue.enqueueOrderedTasks([task(film, 0), task(next, 0)]);
+    queue.enqueueOrderedTasks([task(style, 0), BARRIER], true);
+    queue.setMaxFiles(null);
+    expect(started).toEqual(['film:0', 'style:0', 'next:0']);
   });
 
   it('starts waiting files when the limit is raised or removed', () => {

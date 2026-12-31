@@ -21,7 +21,7 @@ export interface LayoutRenewalDeps {
   /** Is this XLF another one than the one that is playing? */
   isChanged: (layoutId: number, xlf: string) => boolean;
   /** Are all the files of this XLF here? */
-  isReady: (xlf: string) => Promise<boolean>;
+  isReady: (xlf: string, layoutId: number) => Promise<boolean>;
   render: (xlf: string, layoutId: number) => Promise<unknown>;
   /** Display setting `expireModifiedLayouts` */
   immediately: () => boolean;
@@ -57,7 +57,7 @@ export class LayoutRenewal {
     const { readXlf, isChanged, isReady } = this.deps;
     const xlf = await readXlf(layoutId);
     if (!xlf || !isChanged(layoutId, xlf)) return null;
-    if (await isReady(xlf)) return xlf;
+    if (await isReady(xlf, layoutId)) return xlf;
     log.info(`Layout ${layoutId} has changed, waiting for its files`);
     return null;
   }
