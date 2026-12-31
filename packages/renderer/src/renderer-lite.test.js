@@ -2766,6 +2766,15 @@ describe('RendererLite', () => {
   });
 
   describe('NUMITEMS/DURATION HTML Comments', () => {
+    it('should not speak of videos when the text of a widget sets the layout duration', () => {
+      const widget = { id: 'w1', duration: 10 };
+      renderer.currentLayoutId = 1;
+      renderer.currentLayout = { duration: 10, regions: [{ widgets: [widget] }] };
+      const info = vi.spyOn(renderer.log, 'info');
+      renderer._parseDurationComments('<!-- DURATION=45 -->', widget);
+      expect(info).toHaveBeenCalledWith('Layout duration updated: 10s → 45s (from the durations of its widgets)');
+    });
+
     it('should override widget duration with DURATION comment', () => {
       const widget = { id: 'w1', duration: 10 };
       const html = '<html><!-- DURATION=45 --><body>content</body></html>';

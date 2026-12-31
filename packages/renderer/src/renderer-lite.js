@@ -1001,7 +1001,8 @@ export class RendererLite {
 
   /**
    * Update layout duration based on actual widget durations
-   * Called when video metadata loads and we discover actual duration
+   * Called when the actual duration of a widget becomes known: from the metadata of its
+   * video or audio, or from the comments in its HTML
    */
   updateLayoutDuration() {
     if (!this.currentLayout) return;
@@ -1030,7 +1031,7 @@ export class RendererLite {
       this.currentLayout.duration = maxRegionDuration;
       this.currentLayout._durationFromMetadata = true;
 
-      this.log.info(`Layout duration updated: ${oldDuration}s → ${maxRegionDuration}s (based on video metadata)`);
+      this.log.info(`Layout duration updated: ${oldDuration}s → ${maxRegionDuration}s (from the durations of its widgets)`);
       const final_ = !this._hasUnprobedVideos();
       this.emit('layoutDurationUpdated', this.currentLayoutId, maxRegionDuration, final_);
 
