@@ -6,7 +6,7 @@
  */
 import { test, expect } from '@playwright/test';
 import { createTestHelper } from '../../src/cms-test-helper.js';
-import { gotoPlayerAndWaitForRegion } from './e2e-helpers.js';
+import { expectOnScreen, gotoPlayer, scheduleText } from './e2e-helpers.js';
 
 test.describe('Priority Scheduling', () => {
   let helper;
@@ -21,49 +21,22 @@ test.describe('Priority Scheduling', () => {
   });
 
   test('should display high priority layout over low priority', async ({ page }) => {
-    if (!helper.testDisplay) {
-      test.skip();
-      return;
-    }
-
-    // Low priority layout (red)
-    const lowPriority = await helper.createSimpleLayout({
-      name: `E2E Low Priority ${Date.now()}`,
-      widgetProps: {
-        text: '<div style="background:#F44336;color:#fff;height:100vh;display:flex;align-items:center;justify-content:center;font-size:48px;">LOW PRIORITY</div>',
-        duration: 60
-      }
+    const started = []; // ids of the layouts, as the player's log names them
+    page.on('console', (message) => {
+      if (!message.text().includes('Layout started:')) return;
+      started.push(Number(message.text().match(/Layout started: (\d+)/)?.[1]));
     });
 
-    // High priority layout (green)
-    const highPriority = await helper.createSimpleLayout({
-      name: `E2E High Priority ${Date.now()}`,
-      widgetProps: {
-        text: '<div style="background:#4CAF50;color:#fff;height:100vh;display:flex;align-items:center;justify-content:center;font-size:48px;">HIGH PRIORITY</div>',
-        duration: 60
-      }
-    });
+    const low = await scheduleText(helper, 'LOW PRIORITY', { background: '#F44336', duration: 10 });
+    const high = await scheduleText(helper, 'HIGH PRIORITY', { background: '#4CAF50', duration: 10, priority: 10 });
 
-    // Schedule both — low first, then high
-    const lowCampaign = await helper.createCampaignWithLayouts(
-      `E2E Low Campaign ${Date.now()}`,
-      [lowPriority.layoutId]
-    );
-    await helper.scheduleOnTestDisplay(lowCampaign, { priority: 0 });
-
-    const highCampaign = await helper.createCampaignWithLayouts(
-      `E2E High Campaign ${Date.now()}`,
-      [highPriority.layoutId]
-    );
-    await helper.scheduleOnTestDisplay(highCampaign, { priority: 10 });
-
-    // Navigate and wait for any region (high priority should win)
-    await gotoPlayerAndWaitForRegion(page, highPriority.regionId);
-
-    // Verify a region with a widget is visible
-    const region = page.locator('.renderer-lite-region');
-    await expect(region.first()).toBeAttached();
-
+    await gotoPlayer(page, '?logLevel=INFO');
+    await expectOnScreen(page, helper, high);
     await page.screenshot({ path: 'test-results/priority.png', fullPage: true });
+
+    // Two events of one priority take turns, so the second start of the high one decides
+    await expect.poll(() => started.filter((id) => id === high.layoutId).length, { timeout: 60_000 })
+      .toBeGreaterThan(1);
+    expect(started).not.toContain(low.layoutId);
   });
 });

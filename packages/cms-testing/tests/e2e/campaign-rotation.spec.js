@@ -2,11 +2,11 @@
  * E2E Visual Test: Campaign Rotation
  *
  * Creates a campaign with 3 different layouts and verifies the player
- * cycles through them by detecting region changes in the DOM.
+ * shows them one after the other, and starts over.
  */
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { createTestHelper } from '../../src/cms-test-helper.js';
-import { gotoPlayerAndWaitForRegion } from './e2e-helpers.js';
+import { expectOnScreen, gotoPlayer } from './e2e-helpers.js';
 
 test.describe('Campaign Layout Rotation', () => {
   let helper;
@@ -44,21 +44,11 @@ test.describe('Campaign Layout Rotation', () => {
 
     await helper.scheduleOnTestDisplay(campaignId, { priority: 10 });
 
-    // Wait for the first layout's region to appear
-    await gotoPlayerAndWaitForRegion(page, layouts[0].regionId);
-
-    // Capture screenshots at intervals to show rotation
-    const screenshots = [];
-    for (let i = 0; i < 3; i++) {
-      // Wait for each layout's duration (10s) plus some buffer
-      await page.waitForTimeout(12000);
-      const path = `test-results/rotation-${i + 1}.png`;
-      await page.screenshot({ path, fullPage: true });
-      screenshots.push(path);
+    await gotoPlayer(page);
+    for (const i of [0, 1, 2, 0]) { // the first one again: the campaign starts over
+      const { layoutId, regionId } = layouts[i];
+      await expectOnScreen(page, helper, { layoutId, texts: { [regionId]: `${i + 1}` } });
+      await page.screenshot({ path: `test-results/rotation-${i + 1}.png`, fullPage: true });
     }
-
-    // Verify player is still running
-    const container = page.locator('#player-container');
-    await expect(container).toBeVisible();
   });
 });

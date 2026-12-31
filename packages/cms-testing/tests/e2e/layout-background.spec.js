@@ -5,7 +5,7 @@
  */
 import { test, expect } from '@playwright/test';
 import { createTestHelper } from '../../src/cms-test-helper.js';
-import { gotoPlayerAndWaitForRegion } from './e2e-helpers.js';
+import { expectOnScreen, gotoPlayer } from './e2e-helpers.js';
 
 test.describe('Layout Background Rendering', () => {
   let helper;
@@ -20,33 +20,27 @@ test.describe('Layout Background Rendering', () => {
   });
 
   test('should render a layout with custom background color', async ({ page }) => {
-    if (!helper.testDisplay) {
-      test.skip();
-      return;
-    }
-
-    // Use createSimpleLayout with a div that simulates a background color
-    const { layoutId, regionId } = await helper.createSimpleLayout({
+    const { layoutId: parentId, draftId, regionId } = await helper.createSimpleLayout({
       name: `E2E Background ${Date.now()}`,
-      widgetType: 'text',
-      widgetProps: {
-        text: '<div style="position:fixed;top:0;left:0;width:100%;height:100%;background:#FF9800;display:flex;align-items:center;justify-content:center;"><h1 style="color:#fff;font-size:72px;">Orange Background Test</h1></div>',
-        duration: 30
-      }
+      widgetProps: { text: '<h1>Orange Background Test</h1>', duration: 30 },
+      publish: false
     });
+    await helper.getApi().editLayoutBackground(draftId, {
+      backgroundColor: '#FF9800', backgroundzIndex: 0, resolutionId: helper.defaultResolutionId
+    });
+    await helper.publishLayout(parentId, draftId);
 
     const campaignId = await helper.createCampaignWithLayouts(
       `E2E BG Campaign ${Date.now()}`,
-      [layoutId]
+      [draftId]
     );
 
     await helper.scheduleOnTestDisplay(campaignId, { priority: 10 });
 
-    await gotoPlayerAndWaitForRegion(page, regionId);
+    await gotoPlayer(page);
+    await expectOnScreen(page, helper, { layoutId: draftId, texts: { [regionId]: 'Orange Background Test' } });
+    await expect(page.locator('#player-container')).toHaveCSS('background-color', 'rgb(255, 152, 0)');
 
     await page.screenshot({ path: 'test-results/layout-background.png', fullPage: true });
-
-    const container = page.locator('#player-container');
-    await expect(container).toBeVisible();
   });
 });

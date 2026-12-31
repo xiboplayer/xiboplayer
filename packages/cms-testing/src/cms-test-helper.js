@@ -38,6 +38,7 @@ export class CmsTestHelper {
    * @param {string} config.clientId - OAuth2 client ID
    * @param {string} config.clientSecret - OAuth2 client secret
    * @param {string} [config.testDisplayHardwareKey] - Hardware key of test display
+   * @param {number|string} [config.testDisplayGroupId] - Group to schedule on, instead of the display's own
    * @param {string} [config.playerUrl] - URL of the player for E2E tests
    */
   constructor(config = {}) {
@@ -46,6 +47,7 @@ export class CmsTestHelper {
       clientId: config.clientId || process.env.CLIENT_ID,
       clientSecret: config.clientSecret || process.env.CLIENT_SECRET,
       testDisplayHardwareKey: config.testDisplayHardwareKey || process.env.TEST_DISPLAY_HARDWARE_KEY,
+      testDisplayGroupId: config.testDisplayGroupId || process.env.TEST_DISPLAY_GROUP_ID,
       playerUrl: config.playerUrl || process.env.PLAYER_URL
     };
 
@@ -304,7 +306,7 @@ export class CmsTestHelper {
     const now = new Date();
     const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
-    const event = await this.api.createSchedule({
+    const answer = await this.api.createSchedule({
       eventTypeId: 5, // Campaign
       campaignId,
       displayGroupIds: [displayGroupId],
@@ -314,11 +316,13 @@ export class CmsTestHelper {
       isPriority: options.priority || 0
     });
 
-    if (event?.eventId) {
-      this.track('schedule', event.eventId);
+    // Xibo 4.5 wraps the event: { id, data: { eventId, ... } }
+    const eventId = answer?.eventId ?? answer?.data?.eventId;
+    if (eventId) {
+      this.track('schedule', eventId);
     }
 
-    return event?.eventId;
+    return eventId;
   }
 
   /**
@@ -355,11 +359,33 @@ export class CmsTestHelper {
   // ── Helpers ───────────────────────────────────────────────────────
 
   /**
+   * What the CMS holds for the test display now, to say why it shows something else
+   * @returns {Promise<string>}
+   */
+  async describeTestDisplay() {
+    const key = this.config.testDisplayHardwareKey;
+    const display = await this.api.findDisplay(key);
+    if (!display) return `no display has the hardware key ${key}`;
+
+    const groupId = await this._getOrCreateTestDisplayGroup();
+    const { events } = await this.api.request('GET', `/schedule/${groupId}/events`, {
+      singlePointInTime: 1, date: CmsTestHelper._formatDate(new Date())
+    });
+    return `display ${display.displayId} is ${display.licensed === 1 ? '' : 'NOT '}authorised, `
+      + (events.length ? `its group ${groupId} has scheduled ${JSON.stringify(events)}` : `NOTHING is scheduled for its group ${groupId}`);
+  }
+
+  /**
    * Get or create a display group for the test display
    * @returns {Promise<number>} Display group ID
    */
   async _getOrCreateTestDisplayGroup() {
     if (this.testDisplayGroup) {
+      return this.testDisplayGroup;
+    }
+
+    if (this.config.testDisplayGroupId) {
+      this.testDisplayGroup = Number(this.config.testDisplayGroupId);
       return this.testDisplayGroup;
     }
 
