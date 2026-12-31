@@ -317,6 +317,7 @@ export class RendererLite {
     this._preloadingBlobUrls = null; // Blob URLs of the layout being preloaded
     this._preloadingPromise = null;  // Promise for in-flight preload (await instead of skip)
     this.regions = new Map(); // regionId => { element, widgets, currentIndex, timer }
+    this._mediaCopies = new Map(); // storedAs => how many times the file was replaced
     this.layoutTimer = null;
     this.layoutEndEmitted = false; // Prevents double layoutEnd on stop after timer
     this._deferredTimerLayoutId = null; // Set when timer is deferred for dynamic layouts
@@ -1690,7 +1691,24 @@ export class RendererLite {
    * @returns {string} Full URL for the media file
    */
   _mediaFileUrl(storedAs) {
-    return `${window.location.origin}${PLAYER_API}/media/file/${storedAs}`;
+    const copy = this._mediaCopies.get(storedAs);
+    return `${window.location.origin}${PLAYER_API}/media/file/${storedAs}${copy ? `?copy=${copy}` : ''}`;
+  }
+
+  /**
+   * Tell the renderer that a file was deleted to be downloaded again. It gets
+   * another address, as browsers keep the old content of an address in memory.
+   * @param {string} storedAs
+   */
+  mediaFileReplaced(storedAs) {
+    this._mediaCopies.set(storedAs, (this._mediaCopies.get(storedAs) || 0) + 1);
+  }
+
+  /** Load a media element again, from the new address if its file was replaced */
+  _loadAgain(el) {
+    const url = el._storedAs && this._mediaFileUrl(el._storedAs);
+    if (url && el.getAttribute('src') !== url) el.src = url; // This loads it
+    else el.load();
   }
 
   /**
@@ -2090,6 +2108,9 @@ export class RendererLite {
         return; // srcObject auto-plays, no need for _restartMediaElement
       }
 
+      mediaEl._isShown = true;
+      // After an error an element plays again only once it is loaded again
+      if (mediaEl.error && !mediaEl._hlsInstance) this._loadAgain(mediaEl);
       this._restartMediaElement(mediaEl);
       this.log.info(`${mediaEl.tagName === 'VIDEO' ? 'Video' : 'Audio'} restarted: ${widget.fileId || widget.id}`);
     }
@@ -2111,6 +2132,28 @@ export class RendererLite {
     // fire (currentTime already 0) and readyState may be < 2 (not buffered yet).
     // play() handles both cases: if not ready, it queues; if ready, it plays.
     el.play().catch(() => {});
+  }
+
+  /**
+   * Load a video that failed again and go on from the given place, unless it
+   * was hidden, removed or started again meanwhile.
+   * @param {HTMLVideoElement} video
+   * @param {number} from - Seconds
+   */
+  reloadVideo(video, from) {
+    if (!video.error || !video._isShown || !video.isConnected || video._hlsInstance) return;
+
+    const isPlaying = !video.paused; // load() pauses it
+    video.autoplay = isPlaying;
+    this._loadAgain(video);
+    video.currentTime = from;
+    if (isPlaying) video.play().catch(() => {});
+  }
+
+  /** The recovery of a video that failed must not start it again from now on */
+  _markHidden(widgetElement) {
+    const videoEl = this.findMediaElement(widgetElement, 'VIDEO');
+    if (videoEl) videoEl._isShown = false;
   }
 
   /**
@@ -2391,6 +2434,7 @@ export class RendererLite {
   /** Take a widget element off the screen at once */
   _hideElement(widgetEl) {
     if (!widgetEl) return; // Could not be created
+    this._markHidden(widgetEl);
     widgetEl.getAnimations?.().forEach(a => a.cancel());
     widgetEl.style.visibility = 'hidden';
     widgetEl.style.opacity = '0';
@@ -2471,6 +2515,7 @@ export class RendererLite {
 
     const widgetElement = region.widgetElements.get(widget.id);
     if (!widgetElement) return { widget: null, animPromise: null };
+    this._markHidden(widgetElement);
 
     let animPromise = null;
     if (widget.transitions.out) {
@@ -3078,9 +3123,16 @@ export class RendererLite {
     const storedAs = widget.options.uri || '';
     const fileId = widget.fileId || widget.id;
 
+    const reportProgress = (ended) => {
+      this.emit('videoProgress', { storedAs, video, currentTime: video.currentTime, ended });
+    };
+    const onTimeUpdate = () => reportProgress(false);
+    video.addEventListener('timeupdate', onTimeUpdate);
+
     // Handle video end - pause on last frame instead of showing black
     // Widget cycling will restart the video via updateMediaElement()
     const onEnded = () => {
+      reportProgress(true);
       if (widget.options.loop === '1') {
         video.currentTime = 0;
         this.log.info(`Video ${storedAs} ended - reset to start, waiting for widget cycle to replay`);
@@ -3089,6 +3141,7 @@ export class RendererLite {
       }
     };
     video.addEventListener('ended', onEnded);
+    video._storedAs = storedAs;
     const videoSrc = storedAs ? this._mediaFileUrl(storedAs) : '';
 
     // HLS/DASH streaming support
@@ -3172,7 +3225,10 @@ export class RendererLite {
         }
       }
 
-      this.emit('videoError', { storedAs, fileId, errorCode, errorMessage, currentTime: video.currentTime });
+      this.emit('videoError', {
+        storedAs, fileId, video, errorCode, errorMessage,
+        currentTime: video.currentTime, layoutId: createdForLayoutId,
+      });
     };
     video.addEventListener('error', onError);
 
@@ -3183,6 +3239,7 @@ export class RendererLite {
 
     // Store listener references for cleanup in _hideWidget()
     video._eventCleanup = [
+      ['timeupdate', onTimeUpdate],
       ['ended', onEnded],
       ['loadedmetadata', onLoadedMetadata],
       ['loadeddata', onLoadedData],

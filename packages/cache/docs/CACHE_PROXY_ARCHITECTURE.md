@@ -249,6 +249,7 @@ Large media files are downloaded in chunks (configurable size, default ~100MB pe
 2. The PWA calls `GET /store/missing-chunks/{storeKey}` to check for missing chunks
 3. If chunks are missing, it calls `POST /store/unmark-complete` (keeps all existing chunks on disk)
 4. Triggers `collectNow()` — the normal enqueue path populates `skipChunks` and re-downloads only the missing chunks
+5. If no chunk is missing, the file is kept: the video is loaded again and goes on from where it was. Only a decode error (code 3 or 4) that comes back at the same place, while the CMS can be reached, makes the PWA delete the file and download it again, and only once until the file has played past that place
 
 ### Incomplete file detection
 

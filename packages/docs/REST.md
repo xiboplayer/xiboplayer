@@ -142,6 +142,7 @@ Large media files (configurable threshold, default ~100MB) are downloaded in chu
 3. On video playback error, the renderer emits `videoError` with `{ fileId }`
 4. The PWA checks for missing chunks; if found, unmarks the file and triggers `collectNow()`
 5. The next enqueue populates `skipChunks` and only downloads what's missing
+6. If no chunk is missing, the file is kept and the video is loaded again at the same place. The file is deleted and downloaded again only if its data fails twice at that place and the CMS can be reached
 
 ### Incomplete File Detection
 

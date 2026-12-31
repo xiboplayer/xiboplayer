@@ -80,6 +80,9 @@ export class RendererLite {
   previousWidget(regionId?: string): void;
 
   resumeRegionMedia(regionId: string): void;
+  /** Load a video that failed again and go on from there (seconds), if it is still shown */
+  reloadVideo(video: HTMLVideoElement, from: number): void;
+  mediaFileReplaced(storedAs: string): void;
   pause(): void;
   resume(): void;
   isPaused(): boolean;

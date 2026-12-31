@@ -224,7 +224,8 @@ renderer.previousWidget('region-id');
 | `widgetEnd` | `({ widgetId, regionId, layoutId, type, enableStat })` | Widget hidden/cycled |
 | `widgetCommand` | `({ commandCode, commandString, widgetId, regionId, layoutId })` | A widget with a command starts. `commandString` is empty for a command stored in the CMS |
 | `widgetAction` | `({ type, widgetId, layoutId, regionId, url })` | Widget webhook URL |
-| `videoError` | `({ storedAs, fileId, errorCode, errorMessage })` | Video playback error |
+| `videoError` | `({ storedAs, fileId, video, errorCode, errorMessage, currentTime, layoutId })` | Video playback error. `reloadVideo(video, from)` loads it again and goes on from there. After a file was replaced, call `mediaFileReplaced(storedAs)`: browsers keep the old content in memory |
+| `videoProgress` | `({ storedAs, video, currentTime, ended })` | How far a video has played, several times per second |
 | `overlayStart` | `(overlayId, layout)` | Overlay rendered |
 | `overlayEnd` | `(overlayId)` | Overlay finished |
 | `action-trigger` | `({ actionType, triggerType, targetId, commandCode })` | Touch/keyboard action fired |

@@ -3633,6 +3633,147 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('Video that failed', () => {
+    const XLF = `
+      <layout width="1920" height="1080" duration="60">
+        <region id="r1" width="1920" height="1080" top="0" left="0">
+          <media id="v1" type="video" duration="30" fileId="12">
+            <options><uri>12.mp4</uri><mute>1</mute></options>
+          </media>
+          <media id="v2" type="video" duration="30" fileId="13">
+            <options><uri>13.mp4</uri></options>
+          </media>
+        </region>
+      </layout>
+    `;
+    let region;
+    let video;
+
+    /** What a browser does to an element that fails while it plays, and when it loads again */
+    const breakAt = (el, currentTime, { paused = false } = {}) => {
+      Object.defineProperty(el, 'error', { configurable: true, writable: true, value: { code: 3, message: 'stopped' } });
+      Object.defineProperty(el, 'paused', { configurable: true, writable: true, value: paused });
+      el.currentTime = currentTime;
+      el.load = vi.fn(() => {
+        el.autoplayAtLoad = el.autoplay;
+        el.error = null;
+        el.paused = true;
+        el.currentTime = 0;
+      });
+      el.play = vi.fn(async () => {
+        if (el.error) throw new Error('not supported');
+        el.paused = false;
+      });
+      el.dispatchEvent(new Event('error'));
+    };
+
+    beforeEach(async () => {
+      await renderer.renderLayout(XLF, 7);
+      region = renderer.regions.get('r1');
+      await renderer._showWidget(region, 0);
+      video = region.widgetElements.get('v1');
+    });
+
+    it('is reported with its element, place and layout', () => {
+      const onError = vi.fn();
+      renderer.on('videoError', onError);
+      breakAt(video, 42);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        storedAs: '12.mp4', video, errorCode: 3, currentTime: 42, layoutId: 7,
+      }));
+    });
+
+    it('is loaded again and goes on from the place where it was', () => {
+      breakAt(video, 42);
+      renderer.reloadVideo(video, 42);
+      expect(video.load).toHaveBeenCalledOnce();
+      expect(video.currentTime).toBe(42);
+      expect(video.paused).toBe(false);
+      expect(video.muted).toBe(true);
+      expect(video.loop).toBe(false);
+    });
+
+    it('stays paused when it was paused', () => {
+      breakAt(video, 42, { paused: true });
+      renderer.reloadVideo(video, 42);
+      expect(video.currentTime).toBe(42);
+      expect(video.autoplayAtLoad).toBe(false);
+      expect(video.play).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['its widget was hidden', () => renderer._hideWidget(region, 0)],
+      ['another widget took its place', () => renderer._showWidget(region, 1)],
+      ['its layout was replaced', () => renderer.stopCurrentLayout()],
+      ['it was taken out of the page', () => video.remove()],
+    ])('is not started again when %s meanwhile', async (_, meanwhile) => {
+      breakAt(video, 42);
+      await meanwhile();
+      video.load.mockClear();
+      renderer.reloadVideo(video, 42);
+      expect(video.load).not.toHaveBeenCalled();
+      expect(video.play).not.toHaveBeenCalled();
+    });
+
+    it('is not touched when it plays again already', () => {
+      breakAt(video, 42);
+      video.error = null;
+      renderer.reloadVideo(video, 42);
+      expect(video.load).not.toHaveBeenCalled();
+    });
+
+    it('is loaded again when its widget is shown the next time', async () => {
+      breakAt(video, 42);
+      renderer._hideWidget(region, 0);
+      await renderer._showWidget(region, 0);
+      expect(video.load).toHaveBeenCalledOnce();
+      expect(video.currentTime).toBe(0);
+      expect(video.paused).toBe(false);
+    });
+
+    it.each([
+      ['at once', async () => renderer.reloadVideo(video, 42)],
+      ['at its next showing', async () => {
+        renderer._hideWidget(region, 0);
+        await renderer._showWidget(region, 0);
+      }],
+    ])('is loaded from another address %s when its file was replaced', async (_, loadAgain) => {
+      const before = video.src;
+      breakAt(video, 42);
+      renderer.mediaFileReplaced('12.mp4');
+      await loadAgain();
+      expect(video.src).toBe(`${before}?copy=1`);
+      expect(region.widgetElements.get('v2').src).not.toContain('?');
+    });
+
+    it('is created with the new address after its file was replaced twice', async () => {
+      renderer.mediaFileReplaced('12.mp4');
+      renderer.mediaFileReplaced('12.mp4');
+      const widget = region.widgets[0];
+      expect((await renderer.renderVideo(widget, region)).src).toMatch(/12\.mp4\?copy=2$/);
+    });
+
+    it('is not loaded again at every showing when nothing is wrong', async () => {
+      video.load = vi.fn();
+      renderer._hideWidget(region, 0);
+      await renderer._showWidget(region, 0);
+      expect(video.load).not.toHaveBeenCalled();
+    });
+
+    it('reports how far it plays, and its end', () => {
+      const onProgress = vi.fn();
+      renderer.on('videoProgress', onProgress);
+      video.currentTime = 12;
+      video.dispatchEvent(new Event('timeupdate'));
+      video.currentTime = 30;
+      video.dispatchEvent(new Event('ended'));
+      expect(onProgress.mock.calls).toEqual([
+        [{ storedAs: '12.mp4', video, currentTime: 12, ended: false }],
+        [{ storedAs: '12.mp4', video, currentTime: 30, ended: true }],
+      ]);
+    });
+  });
+
   describe('Layout-to-layout transitions (#337)', () => {
     describe('parseXlf: layoutTransitionIn attributes', () => {
       it('returns null layoutTransitionIn when attribute is absent (backwards compat)', () => {
