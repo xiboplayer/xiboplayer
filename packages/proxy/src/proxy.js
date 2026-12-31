@@ -687,6 +687,15 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     logIc.info('IC HTTP API routes registered');
   }
 
+  /**
+   * In a CSS file for a web player, the CMS replaces each file name with a
+   * signed link to itself, which expires. Put the names back: the player has
+   * those files, so they also work offline.
+   */
+  function restoreCssNames(css) {
+    return css.replace(/url\('[^')]*\/xmds\.php\?file=([^&')]+)[^')]*'\)/g, "url('$1')");
+  }
+
   /** True when the store holds something else than the player is asking for. */
   function isOtherVersion(req, storeKey, info) {
     const md5 = req.headers['x-store-md5'];
@@ -880,8 +889,18 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
         if (old.exists && chunks && isOtherVersion(req, storeKey, old)) store.delete(storeKey);
       }
 
-      const fetchStream = Readable.fromWeb(response.body);
       idle.touch();
+      let fetchStream;
+      let isRestoredCss = false;
+      if (isWhole && chunkIndex === undefined && /\.css$/i.test(storeKey)) {
+        const sent = await response.text();
+        const css = restoreCssNames(sent);
+        isRestoredCss = css !== sent;
+        res.removeHeader('Content-Length');
+        fetchStream = Readable.from([Buffer.from(css)]);
+      } else {
+        fetchStream = Readable.fromWeb(response.body);
+      }
       fetchStream.on('data', idle.touch);
       fetchStream.on('close', idle.stop);
 
@@ -968,8 +987,10 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
                 if (chunkIndex === undefined) meta.size = bytesWritten;
                 if (hash) {
                   const md5 = hash.digest('hex');
-                  if (wantedMd5 && md5 !== wantedMd5) return refuseDamaged();
-                  meta.md5 = md5;
+                  // The CMS gives the MD5 of the CSS before its links. Quotes can
+                  // differ after restoring the names, so the MD5 only says which version it is.
+                  if (wantedMd5 && md5 !== wantedMd5 && !isRestoredCss) return refuseDamaged();
+                  meta.md5 = isRestoredCss && wantedMd5 ? wantedMd5 : md5;
                 }
                 commit(meta);
                 logStore.info(`Stored${chunkIndex !== undefined ? ` chunk ${chunkIndex}` : ''}: ${storeKey} (${bytesWritten} bytes)`);

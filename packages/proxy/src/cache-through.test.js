@@ -6,6 +6,7 @@
 // file handling, timeout scaling, and browser vs download-pipeline routing.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { createProxyApp } from './proxy.js';
+import { createHash } from 'crypto';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
@@ -25,10 +26,19 @@ for (let i = 0; i < FILE_SIZE; i++) FILE_DATA[i] = i % 256;
 
 let cmsServer;
 let cmsPort;
+let cssSent = '';
+let cssRequests = 0;
 
 function startCms() {
   return new Promise((resolve) => {
     cmsServer = http.createServer((req, res) => {
+      if (req.url.endsWith('.css')) {
+        cssRequests++;
+        res.writeHead(200, { 'Content-Type': 'text/css', 'Content-Length': Buffer.byteLength(cssSent) });
+        res.end(cssSent);
+        return;
+      }
+
       // Serve any media file request with FILE_DATA (or a Range slice)
       if (!req.url.includes('/media/')) {
         res.writeHead(404);
@@ -151,6 +161,52 @@ describe('cacheThrough: basic cache miss → CMS fetch → store', () => {
   });
 });
 
+
+describe('cacheThrough: CSS with the links of the CMS', () => {
+  const url = '/player/api/v2/media/file/fonts.css';
+  const original = "@font-face {\n    font-family: 'aileron';\n    src: url('Aileron-Heavy.otf');\n}";
+  const md5 = (text) => createHash('md5').update(text).digest('hex');
+  const link = (name) => `https://cms.example.com/xmds.php?file=${name}&displayId=12&type=P&itemId=3&fileType=font&X-Amz-Signature=abc`;
+
+  beforeEach(() => { cssRequests = 0; });
+
+  it('stores the file with the names of the fonts, under the MD5 of the CMS', async () => {
+    cssSent = original.replace('Aileron-Heavy.otf', link('Aileron-Heavy.otf'));
+    const app = makeApp();
+    const headers = { 'X-Store-Md5': md5(original) };
+
+    const res = await proxyRequest(app, url, { headers });
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe(original);
+
+    const again = await proxyRequest(app, url, { headers });
+    expect(again.status).toBe(200);
+    expect(again.body.toString()).toBe(original);
+    expect(cssRequests).toBe(1);
+  });
+
+  it('asks again when the CMS has a new version', async () => {
+    cssSent = original.replace('Aileron-Heavy.otf', link('Aileron-Heavy.otf'));
+    const app = makeApp();
+    await proxyRequest(app, url, { headers: { 'X-Store-Md5': md5(original) } });
+
+    const changed = original.replace('Aileron-Heavy.otf', 'Poppins-Regular.ttf');
+    cssSent = original.replace('Aileron-Heavy.otf', link('Poppins-Regular.ttf'));
+    const res = await proxyRequest(app, url, { headers: { 'X-Store-Md5': md5(changed) } });
+    expect(res.body.toString()).toBe(changed);
+    expect(cssRequests).toBe(2);
+  });
+
+  it('refuses a CSS file without links that does not match the MD5', async () => {
+    cssSent = original.slice(0, -10);
+    const app = makeApp();
+    await proxyRequest(app, url, { headers: { 'X-Store-Md5': md5(original) } });
+    await proxyRequest(app, url, { headers: { 'X-Store-Md5': md5(original) } });
+    const res = await proxyRequest(app, url, { headers: { 'X-Store-Md5': md5(original) } });
+    expect(res.status).toBe(503);
+    expect(cssRequests).toBe(2);
+  });
+});
 
 describe('cacheThrough: chunk download pipeline (X-Store-Chunk-Index)', () => {
   it('stores individual chunks via X-Store-* headers', async () => {
