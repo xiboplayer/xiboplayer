@@ -3129,13 +3129,14 @@ export class RendererLite {
     const onTimeUpdate = () => reportProgress(false);
     video.addEventListener('timeupdate', onTimeUpdate);
 
-    // Handle video end - pause on last frame instead of showing black
-    // Widget cycling will restart the video via updateMediaElement()
+    // Handle video end - pause on last frame instead of showing black.
+    // One that loops goes on until its turn ends; alone in its region it gets no other turn.
     const onEnded = () => {
       reportProgress(true);
       if (widget.options.loop === '1') {
         video.currentTime = 0;
-        this.log.info(`Video ${storedAs} ended - reset to start, waiting for widget cycle to replay`);
+        if (video._isShown) video.play().catch(() => {});
+        this.log.info(`Video ${storedAs} ended - back to the start`);
       } else {
         this.log.info(`Video ${storedAs} ended - paused on last frame`);
       }

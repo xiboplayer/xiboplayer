@@ -3774,6 +3774,49 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('Looping video', () => {
+    const render = async (loop) => {
+      await renderer.renderLayout(`
+        <layout width="1920" height="1080" duration="60">
+          <region id="r1" width="1920" height="1080" top="0" left="0">
+            <media id="v1" type="video" duration="60" useDuration="1" fileId="12">
+              <options><uri>12.mp4</uri><loop>${loop}</loop></options>
+            </media>
+          </region>
+        </layout>
+      `, 7);
+      const region = renderer.regions.get('r1');
+      await renderer._showWidget(region, 0);
+      const video = region.widgetElements.get('v1');
+      video.play = vi.fn(async () => {});
+      video.currentTime = 10;
+      return { region, video };
+    };
+
+    it('plays again from the start when it ends before its turn does', async () => {
+      const { video } = await render('1');
+      video.dispatchEvent(new Event('ended'));
+      expect(video.currentTime).toBe(0);
+      expect(video.play).toHaveBeenCalledOnce();
+      video.dispatchEvent(new Event('ended'));
+      expect(video.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not start again once it is hidden', async () => {
+      const { region, video } = await render('1');
+      renderer._hideWidget(region, 0);
+      video.dispatchEvent(new Event('ended'));
+      expect(video.play).not.toHaveBeenCalled();
+    });
+
+    it('stays on its last frame when it does not loop', async () => {
+      const { video } = await render('0');
+      video.dispatchEvent(new Event('ended'));
+      expect(video.currentTime).toBe(10);
+      expect(video.play).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Layout-to-layout transitions (#337)', () => {
     describe('parseXlf: layoutTransitionIn attributes', () => {
       it('returns null layoutTransitionIn when attribute is absent (backwards compat)', () => {
