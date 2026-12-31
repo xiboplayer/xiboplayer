@@ -7,7 +7,7 @@
 Unified abstraction over Xibo's two communication protocols:
 
 - **REST API v2** -- JSON-based, JWT auth, ETag caching, ~30% smaller payloads
-- **XMDS SOAP** (v3-v7) -- XML-based, universal compatibility with all Xibo CMS versions
+- **XMDS SOAP** (v5) -- XML-based, universal compatibility with all Xibo CMS versions
 
 Both expose an identical public API. At startup, `ProtocolDetector` probes the CMS to select the optimal transport -- fallback to SOAP if REST is unavailable.
 
