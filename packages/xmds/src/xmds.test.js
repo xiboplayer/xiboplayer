@@ -77,6 +77,7 @@ const REGISTER_DISPLAY_XML = `<?xml version="1.0"?>
 <display date="2026-12-29 10:00:00" timezone="Europe/Madrid" status="0" code="READY" message="Display is active and ready to start." version_instructions="" localDate="2026-12-29 10:00:00">
   <collectInterval type="number">300</collectInterval>
   <xmrType type="string">ws</xmrType>
+  <screenShotRequested type="checkbox">1</screenShotRequested>
   <commands>
     <REBOOT>
       <commandString><![CDATA[reboot]]></commandString>
@@ -115,6 +116,11 @@ describe('XmdsClient - RegisterDisplay commands and tags', () => {
       },
       { commandCode: 'command', commandString: 'uptime', validationString: '' },
     ]);
+  });
+
+  it('should read the request for a screenshot', () => {
+    const { settings } = client.parseRegisterDisplayResponse(REGISTER_DISPLAY_XML);
+    expect(settings.screenShotRequested).toBe('1');
   });
 
   it('should join tag names and values as name|value', () => {

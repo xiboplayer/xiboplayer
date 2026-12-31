@@ -874,6 +874,9 @@ export class PlayerCore extends EventEmitter {
     }
 
     this.emit(E.REGISTER_COMPLETE, regResult);
+
+    // Asked for in the CMS. It asks again in each answer until it has the picture
+    if (Number(regResult.settings?.screenShotRequested) === 1) this.captureScreenshot();
   }
 
   /**

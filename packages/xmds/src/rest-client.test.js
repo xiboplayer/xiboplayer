@@ -83,6 +83,10 @@ describe('RestClient', () => {
       ]);
     });
 
+    it('reads the request for a screenshot', () => {
+      expect(parse({ screenShotRequested: '1' }).settings.screenShotRequested).toBe('1');
+    });
+
     it('joins tag names and values as name|value', () => {
       expect(parse({ tags: ['lobby', 'geoApiKey|abc123'] }).tags).toEqual(['lobby', 'geoApiKey|abc123']);
       expect(parse({ tags: { tag: [{ tagName: 'lobby' }, { tagName: 'geoApiKey', tagValue: 'abc123' }] } }).tags)
