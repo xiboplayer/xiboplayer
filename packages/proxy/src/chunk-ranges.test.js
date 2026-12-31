@@ -46,24 +46,24 @@ const BEYOND = [
   ['after a last chunk that is full', 20, 'bytes=20-'],
 ];
 
-const storeChunks = async (store, key, size, missing) => {
+const storeChunks = async (store, key, size, { missing, ...meta } = {}) => {
   const numChunks = Math.ceil(size / CHUNK);
   for (let i = 0; i < numChunks; i++) {
     if (i === missing) continue;
     await store.putChunk(key, i, bytes(size).subarray(i * CHUNK, (i + 1) * CHUNK), {
-      size, chunkSize: CHUNK, numChunks, contentType: 'video/mp4',
+      size, chunkSize: CHUNK, numChunks, contentType: 'video/mp4', ...meta,
     });
   }
 };
 
 let dir, server, network;
 
-async function fromServer(size, range, missing) {
-  await storeChunks(new ContentStore(path.join(dir, 'cache', 't', 'media')), urlPath(size).slice(1), size, missing);
+async function fromServer(size, range, stored) {
+  await storeChunks(new ContentStore(path.join(dir, 'cache', 't', 'media')), urlPath(size).slice(1), size, stored);
   return realFetch(`http://localhost:${server.address().port}${urlPath(size)}`, { headers: range ? { Range: range } : {} });
 }
 
-async function fromServiceWorker(size, range, missing) {
+async function fromServiceWorker(size, range, stored) {
   const files = new Map();
   globalThis.caches = {
     open: async () => ({
@@ -74,7 +74,7 @@ async function fromServiceWorker(size, range, missing) {
   };
   const store = new ContentStoreBrowser();
   await store.init();
-  await storeChunks(store, urlPath(size), size, missing);
+  await storeChunks(store, urlPath(size), size, stored);
   const request = new Request(`https://cms.example${urlPath(size)}`, { headers: range ? { Range: range } : {} });
   return new RequestHandlerBrowser(store).handleRequest({ request, waitUntil() {} });
 }
@@ -93,44 +93,47 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe.each([
-  ['local server', fromServer, it],
-  // Answers from the first chunk only, and gives places in the chunk as places in the file
-  ['service worker', fromServiceWorker, it.fails],
-])('a range of a file in chunks, from the %s', (_name, get, itRange) => {
-  const expectPart = async (res, size, start, end) => {
-    expect(res.status).toBe(206);
-    expect(res.headers.get('content-range')).toBe(`bytes ${start}-${end}/${size}`);
-    expect(res.headers.get('content-length')).toBe(String(end - start + 1));
-    expect(res.headers.get('content-type')).toBe('video/mp4');
-    expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes(size).subarray(start, end + 1));
-  };
-  const expectWhole = async (res, size) => {
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-range')).toBe(null);
-    expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes(size));
-  };
+const expectPart = async (res, size, start, end) => {
+  expect(res.status).toBe(206);
+  expect(res.headers.get('content-range')).toBe(`bytes ${start}-${end}/${size}`);
+  expect(res.headers.get('content-length')).toBe(String(end - start + 1));
+  expect(res.headers.get('content-type')).toBe('video/mp4');
+  expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes(size).subarray(start, end + 1));
+};
+const expectWhole = async (res, size) => {
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-range')).toBe(null);
+  expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes(size));
+};
 
-  itRange.each(PARTS)('%s', async (_case, size, range, start, end) => {
+describe.each([
+  ['local server', fromServer],
+  ['service worker', fromServiceWorker],
+])('a range of a file in chunks, from the %s', (_name, get) => {
+  it.each(PARTS)('%s', async (_case, size, range, start, end) => {
     await expectPart(await get(size, range), size, start, end);
   });
 
-  itRange.each(BEYOND)('start beyond the end, %s', async (_case, size, range) => {
+  it.each(BEYOND)('start beyond the end, %s', async (_case, size, range) => {
     const res = await get(size, range);
     expect(res.status).toBe(416);
     expect(res.headers.get('content-range')).toBe(`bytes */${size}`);
     expect((await res.arrayBuffer()).byteLength).toBe(0);
   });
 
-  itRange('ends before a chunk that is missing', async () => {
-    await expectPart(await get(26, 'bytes=5-22', 1), 26, 5, 9);
+  it('ends before a chunk that is missing', async () => {
+    await expectPart(await get(26, 'bytes=5-22', { missing: 1 }), 26, 5, 9);
   });
 
-  itRange('an end before the start is no range', async () => {
+  it('an end before the start is no range', async () => {
     await expectWhole(await get(25, 'bytes=12-5'), 25);
   });
 
   it.each([25, 7])('no range, %i bytes', async (size) => {
     await expectWhole(await get(size), size);
   });
+});
+
+it('the service worker answers a range of a file whose size was not stored', async () => {
+  await expectPart(await fromServiceWorker(27, 'bytes=8-12', { size: undefined }), 27, 8, 12);
 });

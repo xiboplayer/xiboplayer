@@ -139,6 +139,7 @@ export class RequestHandlerBrowser {
       if (match) {
         range = { start: parseInt(match[1]) };
         if (match[2]) range.end = parseInt(match[2]);
+        if (range.end < range.start) range = null; // not a range: the whole file
       }
     }
 
@@ -207,27 +208,44 @@ export class RequestHandlerBrowser {
   }
 
   /**
-   * Serve a chunked file — find the right chunk for the requested range.
+   * Serve a chunked file, or the bytes of a range from the chunks that hold them.
    */
   async _serveChunked(key, range, metadata) {
-    if (!range) {
-      // No range — try to assemble and serve whole file
+    const size = metadata?.size;
+    if (!range || !size) {
+      // Assemble and serve from the whole file
       const assembled = await this.contentStore.assembleChunks(key);
-      if (assembled) return this.contentStore.getResponse(key);
+      if (assembled) return this.contentStore.getResponse(key, range);
       return null;
     }
-
-    // For range requests on chunked files, find which chunk covers the range
-    const chunkSize = metadata?.chunkSize || (50 * 1024 * 1024);
-    const startChunk = Math.floor(range.start / chunkSize);
-    const offsetInChunk = range.start - (startChunk * chunkSize);
-
-    const chunkRange = { start: offsetInChunk };
-    if (range.end != null) {
-      chunkRange.end = range.end - (startChunk * chunkSize);
+    if (range.start >= size) {
+      return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
     }
 
-    return this.contentStore.getChunkResponse(key, startChunk, chunkRange);
+    const chunkSize = metadata.chunkSize || (50 * 1024 * 1024);
+    const end = Math.min(range.end ?? size - 1, size - 1);
+    const parts = [];
+    for (let at = range.start; at <= end;) {
+      const chunk = Math.floor(at / chunkSize);
+      const last = Math.min(end, (chunk + 1) * chunkSize - 1);
+      const response = await this.contentStore.getChunkResponse(key, chunk, {
+        start: at % chunkSize, end: last % chunkSize,
+      });
+      if (!response) break; // a part may be shorter than asked for
+      parts.push(await response.blob());
+      at = last + 1;
+    }
+    if (!parts.length) return null;
+
+    const body = new Blob(parts);
+    return new Response(body, {
+      status: 206,
+      headers: {
+        'Content-Type': metadata.contentType || 'application/octet-stream',
+        'Content-Length': String(body.size),
+        'Content-Range': `bytes ${range.start}-${range.start + body.size - 1}/${size}`,
+      },
+    });
   }
 
   /**
