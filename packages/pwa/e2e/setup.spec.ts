@@ -3,21 +3,21 @@
 /**
  * Setup screen tests -- verifies the player shows setup when unconfigured.
  *
- * Note: the test proxy server injects config by default. These tests either
- * navigate directly to setup.html or clear localStorage to simulate no config.
+ * Note: the test proxy server injects config into every page. These tests either
+ * navigate directly to setup.html or start a server that has no config.
  */
 import { test, expect } from '@playwright/test';
+import { startPlayer } from './helpers/player-server';
 
 test.describe('Setup screen', () => {
   test('redirects to setup.html when no config is present', async ({ page }) => {
-    // Clear config injected by proxy: intercept the page, run before scripts
-    await page.addInitScript(() => localStorage.clear());
-
-    // Navigate — should redirect to setup.html since localStorage is empty
-    await page.goto('/player/');
-    await page.waitForURL('**/setup.html**', { timeout: 5_000 });
-
-    expect(page.url()).toContain('setup.html');
+    const player = await startPlayer();
+    try {
+      await page.goto(player.url);
+      await expect(page).toHaveURL(/\/setup\.html/);
+    } finally {
+      player.stop();
+    }
   });
 
   test('setup page shows CMS URL and CMS Key fields', async ({ page }) => {
