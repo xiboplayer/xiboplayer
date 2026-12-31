@@ -1074,3 +1074,195 @@ describe('Each play counts once', () => {
     expect((await collector.getStatsForSubmission()).map(s => s.duration)).toEqual([10]);
   });
 });
+
+describe('What the CMS gets', () => {
+  let collector;
+  let cms;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date(2026, 5, 1, 12, 0, 0));
+    cms = [];
+    collector = new StatsCollector();
+    await collector.init();
+    await collector.clearAllStats();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await collector.clearAllStats();
+    collector.db.close();
+    vi.useRealTimers();
+  });
+
+  const pass = (seconds) => vi.advanceTimersByTimeAsync(seconds * 1000);
+
+  /** Send as the player does: records go only when the CMS has accepted them */
+  async function send(accepted = true) {
+    const stats = await collector.getStatsForSubmission();
+    if (!accepted) return;
+    const xml = new DOMParser().parseFromString(formatStats(stats), 'text/xml');
+    for (const stat of xml.querySelectorAll('stat')) {
+      const [layout, from, to, duration, count] = ['layoutid', 'fromdt', 'todt', 'duration', 'count']
+        .map(name => stat.getAttribute(name));
+      cms.push(`${layout}: ${from.slice(11)} to ${to.slice(11)}, ${duration} s, ${count}x`);
+    }
+    await collector.clearSubmittedStats(stats);
+  }
+
+  /** The process ends without a word, and the player starts again later */
+  async function killAndStart(secondsLater = 60) {
+    collector.db.close();
+    await pass(secondsLater);
+    collector = new StatsCollector();
+    await collector.init();
+  }
+
+  it('one play', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await collector.endLayout(1, 7);
+    await send();
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:00:30, 30 s, 1x']);
+  });
+
+  it('a layout that follows itself, then another one', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await Promise.all([collector.endLayout(1, 7), collector.startLayout(1, 7)]);
+    await pass(30);
+    await Promise.all([collector.endLayout(1, 7), collector.startLayout(2, 8)]);
+    await pass(10);
+    await collector.endLayout(2, 8);
+    await send();
+    await send();
+
+    expect(cms).toEqual([
+      '1: 12:00:00 to 12:00:30, 30 s, 1x',
+      '1: 12:00:30 to 12:01:00, 30 s, 1x',
+      '2: 12:01:00 to 12:01:10, 10 s, 1x',
+    ]);
+  });
+
+  it('a play that was not accepted the first time', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await collector.endLayout(1, 7);
+    await send(false);
+    await send();
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:00:30, 30 s, 1x']);
+  });
+
+  it('nothing of a play that goes on', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await send();
+    expect(await collector.getAllStats()).toEqual([]);
+    await pass(30);
+    await collector.endLayout(1, 7);
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:01:00, 60 s, 1x']);
+  });
+
+  it('the play that is cut when the page closes', async () => {
+    await collector.startLayout(1, 7);
+    await pass(32);
+    await collector.endLayout(1, 7);
+    await killAndStart();
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:00:32, 32 s, 1x']);
+  });
+
+  it('the plays that are cut when the player is killed, to the last time they were seen', async () => {
+    await collector.startLayout(1, 7);
+    await collector.startWidget(5, 1, 7, 50);
+    await pass(32);
+    await killAndStart();
+    await collector.startLayout(2, 8);
+    await pass(10);
+    await collector.endLayout(2, 8);
+    await send();
+    await send();
+
+    expect(cms).toEqual([
+      '1: 12:00:00 to 12:00:30, 30 s, 1x',
+      '1: 12:00:00 to 12:00:30, 30 s, 1x', // the widget
+      '2: 12:01:32 to 12:01:42, 10 s, 1x',
+    ]);
+  });
+
+  it('each play once when the player is killed just after a layout ended', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await Promise.all([collector.endLayout(1, 7), collector.startLayout(2, 8)]);
+    await pass(1);
+    await collector.startWidget(5, 2, 8, 50);
+    await pass(2);
+    await collector.endWidget(5, 2, 8, 50);
+    await killAndStart();
+    await send();
+
+    expect(cms).toEqual([
+      '1: 12:00:00 to 12:00:30, 30 s, 1x',
+      '2: 12:00:31 to 12:00:33, 2 s, 1x', // the widget
+      '2: 12:00:30 to 12:00:33, 3 s, 1x',
+    ]);
+  });
+
+  it('a cut play once when the player is killed again before it could send', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await killAndStart();
+    await killAndStart();
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:00:30, 30 s, 1x']);
+  });
+
+  it('a cut play that could not be written at the next start', async () => {
+    await collector.startLayout(1, 7);
+    await pass(30);
+    const add = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(() => {
+      throw new DOMException('disk trouble', 'UnknownError');
+    });
+    await killAndStart();
+    expect(add).toHaveBeenCalled();
+    await killAndStart();
+    add.mockRestore();
+    await pass(10);
+    await vi.waitFor(async () => expect(await collector.getAllStats()).toHaveLength(1));
+    await killAndStart();
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:00:30, 30 s, 1x']);
+  });
+
+  it('no negative time of a cut play when the clock was set back', async () => {
+    await collector.startLayout(1, 7);
+    vi.setSystemTime(new Date(2026, 5, 1, 11, 0, 0));
+    await pass(30);
+    await killAndStart();
+    await send();
+
+    expect(cms).toEqual(['1: 12:00:00 to 12:00:00, 0 s, 1x']);
+  });
+
+  it('a cut play that crossed the full hour, in the parts of each hour', async () => {
+    vi.setSystemTime(new Date(2026, 5, 1, 12, 59, 40));
+    await collector.startLayout(1, 7);
+    await pass(30);
+    await killAndStart();
+    await send();
+
+    expect(cms.map(row => row.slice(0, -4))).toEqual([
+      '1: 12:59:40 to 13:00:00, 20 s',
+      '1: 13:00:00 to 13:00:10, 10 s',
+    ]);
+  });
+});
