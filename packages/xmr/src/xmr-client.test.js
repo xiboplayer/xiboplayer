@@ -454,21 +454,17 @@ describe('XmrClient', () => {
     });
   });
 
-  describe('send()', () => {
-    it('should send JSON via WebSocket', async () => {
+  describe('what the player sends', () => {
+    it('sends only the init message, whatever arrives: the CMS closes the connection on anything else', async () => {
       await client.start('wss://xmr.example.com', 'cms-key');
       getSocket()._open();
 
-      await client.send('testAction', { foo: 'bar' });
+      getSocket()._message('H');
+      getSocket()._message(JSON.stringify({ action: 'collectNow', createdDt: new Date().toISOString(), ttl: 120 }));
+      getSocket()._message('not json');
+      await vi.advanceTimersByTimeAsync(60000);
 
-      // sentMessages[0] is the init message
-      const sent = JSON.parse(getSocket().sentMessages[1]);
-      expect(sent.action).toBe('testAction');
-      expect(sent.foo).toBe('bar');
-    });
-
-    it('should throw when not connected', async () => {
-      await expect(client.send('test', {})).rejects.toThrow('Not connected');
+      expect(getSocket().sentMessages.map(m => JSON.parse(m).type)).toEqual(['init']);
     });
   });
 });
