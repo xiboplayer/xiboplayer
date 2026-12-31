@@ -28,7 +28,7 @@
     "@xiboplayer/xmds": "workspace:*"
   },
   "devDependencies": {
-    "jsdom": "^30.1.2",
+    "jsdom": "^31.3.0",
     "vite": "^8.4.6"
   },
   "keywords": [
