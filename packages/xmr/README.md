@@ -99,7 +99,6 @@ new XmrWrapper(config, player)
 | `start(xmrUrl, cmsKey)` | `Promise<boolean>` | Connect to XMR WebSocket |
 | `stop()` | `Promise<void>` | Disconnect cleanly (no reconnect) |
 | `isConnected()` | `boolean` | Check connection status |
-| `send(action, data)` | `Promise<boolean>` | Send message to CMS |
 
 ## Dependencies
 

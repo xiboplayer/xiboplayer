@@ -190,18 +190,6 @@ export class XmrClient {
   }
 
   /**
-   * Send a message to the server via WebSocket.
-   * @param {string} action - Action name
-   * @param {*} data - Data payload
-   */
-  async send(action, data) {
-    if (!this.socket || !this.isConnected) {
-      throw new Error('Not connected');
-    }
-    this.socket.send(JSON.stringify({ action, ...data }));
-  }
-
-  /**
    * Check if the connection is active (connected + message or heartbeat within 90s).
    * @returns {boolean}
    */
