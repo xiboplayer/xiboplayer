@@ -58,6 +58,15 @@ describe('LayoutRenewal', () => {
     });
   });
 
+  it('finds the new version without showing it', async () => {
+    expect(await renewal.find(176)).toBeNull();
+    stored.set(176, 'new');
+    expect(await renewal.find(176)).toBe('new');
+    missing.add('new');
+    expect(await renewal.find(176)).toBeNull();
+    expect(render).not.toHaveBeenCalled();
+  });
+
   describe('while the layout is playing', () => {
     it('shows the new version at once when the CMS asks for it', async () => {
       stored.set(176, 'new');

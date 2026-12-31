@@ -54,6 +54,8 @@ export class PlayerCore {
   clearPreparingLayout(layoutId: number): void;
   layoutNotReady(layoutId: number, playing: boolean): void;
   isPushedLayout(layoutId: number): boolean;
+  /** While LAYOUT_PREPARE_REQUEST is handled: does the group show this layout together? */
+  waitsForShowSignal(): boolean;
   getCurrentLayoutId(): number | null;
   getLayoutDuration(layoutId: number | string): number | undefined;
   getPendingLayouts(): number[];

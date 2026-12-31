@@ -52,17 +52,22 @@ export class LayoutRenewal {
     return layoutId !== null && this.deps.immediately() ? this.renew(layoutId) : false;
   }
 
+  /** The XLF of the new version of the layout, if there is one and its files are here */
+  async find(layoutId: number): Promise<string | null> {
+    const { readXlf, isChanged, isReady } = this.deps;
+    const xlf = await readXlf(layoutId);
+    if (!xlf || !isChanged(layoutId, xlf)) return null;
+    if (await isReady(xlf)) return xlf;
+    log.info(`Layout ${layoutId} has changed, waiting for its files`);
+    return null;
+  }
+
   private async show(layoutId: number): Promise<boolean> {
-    const { readXlf, isChanged, isReady, render } = this.deps;
     try {
-      const xlf = await readXlf(layoutId);
-      if (!xlf || !isChanged(layoutId, xlf)) return false;
-      if (!await isReady(xlf)) {
-        log.info(`Layout ${layoutId} has changed, waiting for its files`);
-        return false;
-      }
+      const xlf = await this.find(layoutId);
+      if (!xlf) return false;
       log.info(`Layout ${layoutId} has changed, showing the new version`);
-      await render(xlf, layoutId);
+      await this.deps.render(xlf, layoutId);
       return true;
     } catch (error) {
       log.warn(`Failed to show the new version of layout ${layoutId}, keeping the old one:`, error);

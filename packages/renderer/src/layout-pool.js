@@ -112,6 +112,20 @@ export class LayoutPool {
 
     log.info(`Evicting layout ${layoutId} from pool`);
 
+    LayoutPool.release(entry);
+    this.layouts.delete(layoutId);
+
+    // Clear hot reference if this was the hot layout
+    if (this.hotLayoutId === layoutId) {
+      this.hotLayoutId = null;
+    }
+  }
+
+  /**
+   * Release everything that a built layout holds, and take it out of the page.
+   * @param {Object} entry - As in add()
+   */
+  static release(entry) {
     // Stop any active region timers
     if (entry.regions) {
       for (const [regionId, region] of entry.regions) {
@@ -133,7 +147,7 @@ export class LayoutPool {
       entry.blobUrls.forEach(url => {
         URL.revokeObjectURL(url);
       });
-      log.info(`Revoked ${entry.blobUrls.size} blob URLs for layout ${layoutId}`);
+      log.info(`Revoked ${entry.blobUrls.size} blob URLs`);
     }
 
     // Revoke media URL cache blob URLs
@@ -148,13 +162,6 @@ export class LayoutPool {
     // Remove container from DOM
     if (entry.container && entry.container.parentNode) {
       entry.container.remove();
-    }
-
-    this.layouts.delete(layoutId);
-
-    // Clear hot reference if this was the hot layout
-    if (this.hotLayoutId === layoutId) {
-      this.hotLayoutId = null;
     }
   }
 
