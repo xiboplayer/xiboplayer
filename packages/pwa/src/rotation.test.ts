@@ -387,6 +387,221 @@ describe('Rotation', () => {
     expect(started().length).toBeGreaterThan(0);
   });
 
+  it.each([
+    ['command', () => player.core.changeLayout('7')],
+    ['command with duration 0', () => player.core.changeLayout('7', { duration: 0 })],
+    ['touch', () => player.renderer.emit('action-trigger', { actionType: 'navLayout', layoutCode: '7' })],
+  ])('plays a layout pushed without a duration once and goes on with the next one: %s', async (_, push) => {
+    arrive(1); arrive(3); arrive(4); arrive(7);
+    await start(1, 3, 4);
+    await seconds(12);
+    expect(started()).toEqual([1, 3]);
+
+    push();
+    await seconds(9);
+    expect(started()).toEqual([7]);
+    expect(player.core.isLayoutOverridden()).toBe(true);
+    await seconds(35);
+    expect(started()).toEqual([4, 1, 3, 4]);
+    expect(player.core.isLayoutOverridden()).toBe(false);
+  });
+
+  it('plays a layout pushed without a duration to its end after a new schedule', async () => {
+    arrive(1); arrive(3); arrive(4); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7');
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    schedule(4);
+    await player.core.collect();
+    await seconds(4);
+    expect(started()).toEqual([]);
+    await seconds(3);
+    expect(started()).toEqual([4]);
+  });
+
+  it('goes on when a layout pushed without a duration arrives late or never', async () => {
+    arrive(1); arrive(3); arrive(4);
+    await start(1, 3, 4);
+    player.core.changeLayout('7');
+    await seconds(42);
+    expect(started()).toEqual([1, 3, 4, 1, 3]);
+
+    arrive(7);
+    player.notifyFileCached('7', 'layout');
+    await seconds(32);
+    expect(started()).toEqual([7, 4, 1, 3]);
+  });
+
+  it('goes on when a layout pushed without a duration does not start', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    vi.spyOn(player.renderer, 'showLayout').mockImplementationOnce(() => {});
+    player.core.changeLayout('7');
+    await seconds(30);
+    expect(started()).toEqual([1, 3, 1, 3]);
+  });
+
+  it('goes back to the schedule at once while a layout pushed without a duration plays', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7');
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    player.core.revertToSchedule();
+    await seconds(1);
+    expect(started()).toEqual([1]);
+  });
+
+  it('does not cut the schedule when it is asked back after the end of a pushed layout', async () => {
+    arrive(1); arrive(3); arrive(4); arrive(7);
+    await start(1, 3, 4);
+    player.core.changeLayout('7');
+    await seconds(15);
+    expect(started()).toEqual([1, 7, 3]);
+
+    player.core.revertToSchedule();
+    await seconds(4);
+    expect(started()).toEqual([]);
+    await seconds(3);
+    expect(started()).toEqual([4]);
+  });
+
+  it('does not cut the schedule when the time of a pushed layout that never arrived is over', async () => {
+    arrive(1); arrive(3); arrive(4);
+    await start(1, 3, 4);
+    player.core.changeLayout('7', { duration: 15 });
+    await seconds(14);
+    expect(started()).toEqual([1, 3]);
+    await seconds(4);
+    expect(started()).toEqual([]);
+    expect(player.core.isLayoutOverridden()).toBe(false);
+    await seconds(3);
+    expect(started()).toEqual([4]);
+  });
+
+  it('plays a layout chosen in the timeline again and again until the schedule is asked back', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.skipToLayout(7);
+    await seconds(45);
+    expect(started()).toEqual([1, 7, 7, 7, 7, 7]);
+
+    player.core.revertToSchedule();
+    await seconds(1);
+    expect(started()).toEqual([1]);
+    await seconds(20);
+    expect(started()).not.toContain(7);
+  });
+
+  it('plays a pushed layout again and again until its time is over', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 35 });
+    await seconds(34);
+    expect(started()).toEqual([1, 7, 7, 7, 7]);
+    await seconds(2);
+    expect(started()).toEqual([1]);
+    await seconds(30);
+    expect(started()).not.toContain(7);
+  });
+
+  it('plays a pushed layout again after a new schedule', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    schedule(3);
+    await player.core.collect();
+    await seconds(30);
+    expect(started()).toEqual([7, 7, 7]);
+
+    player.core.revertToSchedule();
+    await seconds(1);
+    expect(started()).toEqual([3]);
+  });
+
+  it('plays a pushed layout again when its files arrived late', async () => {
+    arrive(1); arrive(3);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(15);
+    expect(started()).toEqual([1, 3]);
+
+    arrive(7);
+    player.notifyFileCached('7', 'layout');
+    await seconds(25);
+    expect(started()).toEqual([7, 7, 7]);
+  });
+
+  it('keeps a pushed layout when a collection comes between two of its plays', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    fake.slow = 5;
+    await seconds(6); // it ended, and the store is slow
+    schedule(3, 1);
+    await player.core.collect();
+    fake.slow = 0;
+    await seconds(20);
+    const layouts = started();
+    expect(layouts.length).toBeGreaterThan(0);
+    expect(new Set(layouts)).toEqual(new Set([7]));
+  });
+
+  it('goes back to the schedule while a pushed layout is about to play again', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    fake.slow = 5;
+    await seconds(6); // it ended, and the store is slow
+    fake.slow = 0;
+    player.core.revertToSchedule();
+    await seconds(8);
+    expect(started()).toEqual([1]);
+    expect(player.renderer.getCurrentLayoutId()).toBe(1);
+    await seconds(10);
+    expect(started()).toHaveLength(1);
+  });
+
+  it('does not start a pushed layout again before its end', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    player.core.advanceToNextLayout(); // key of the remote control
+    await seconds(1);
+    expect(started()).toEqual([]);
+  });
+
+  it('goes on after a pushed layout that could not be started again', async () => {
+    arrive(1); arrive(3); arrive(7);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(5);
+    expect(started()).toEqual([1, 7]);
+
+    vi.spyOn(player.renderer, 'renderLayout').mockResolvedValueOnce(undefined);
+    await seconds(10);
+    expect(started()).toEqual([]);
+    schedule(3);
+    await player.core.collect();
+    await seconds(12);
+    expect(started()).toEqual([3, 7]);
+  });
+
   it('shows the page of a widget that the CMS could not give at first', async () => {
     arriveWithText(5);
     let asked = 0;

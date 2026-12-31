@@ -260,7 +260,7 @@ new PlayerCore({
 | `advanceToPreviousLayout()` | `void` | Go back in schedule |
 | `setCurrentLayout(layoutId)` | `void` | Mark layout as currently playing |
 | `getCurrentLayoutId()` | `number \| null` | Get currently playing layout ID |
-| `changeLayout(layoutId, opts)` | `Promise<void>` | XMR: change layout with optional duration |
+| `changeLayout(layoutId, opts)` | `Promise<void>` | XMR: change layout for `duration` seconds, for one play without it, or until a revert with `untilReverted` |
 | `overlayLayout(layoutId, opts)` | `Promise<void>` | XMR: push overlay layout |
 | `revertToSchedule()` | `Promise<void>` | Exit layout override |
 | `reportLayoutFailure(id, reason)` | `void` | Report render failure; blacklist after 3 |
