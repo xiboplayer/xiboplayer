@@ -50,6 +50,9 @@ import { isCommand, PlayConditions } from './play-conditions.js';
 import { commandPlatform, readShellCommand } from './shell-command.js';
 import { isPlayerCommand, parseStateCommand } from './state-commands.js';
 
+/** How long a widget without HTML waits before it asks for it again */
+const WIDGET_HTML_RETRY_MS = 30000;
+
 /** Whether a background colour shows nothing: black, almost black or transparent */
 const isBlack = (color) => !color || /^(#0{3,8}|#(0[0-9a-f]){3}(ff)?|black|transparent)$/i.test(color.trim());
 
@@ -3674,12 +3677,27 @@ export class RendererLite {
       iframe._loadedSize = { width: iframe.clientWidth, height: iframe.clientHeight };
     });
 
+    if (!await this._loadWidgetHtml(iframe, widget)) {
+      this.log.warn(`No HTML for widget ${widget.id}`);
+      iframe.srcdoc = '<div style="padding:20px;">Widget content unavailable</div>';
+      this._retryWidgetHtml(iframe, widget);
+    }
+
+    return iframe;
+  }
+
+  /**
+   * Put the HTML of a widget in its iframe
+   * @returns {Promise<boolean>} Whether there is any
+   */
+  async _loadWidgetHtml(iframe, widget) {
     // Get widget HTML (may return { url } for cache-path loading or string for blob)
     let html = widget.raw;
     if (this.options.getWidgetHtml) {
       const result = await this.options.getWidgetHtml(widget);
       if (result && typeof result === 'object' && result.url) {
         // Use cache URL — SW serves HTML and intercepts sub-resources
+        iframe.removeAttribute('srcdoc'); // It would hide src
         iframe.src = result.url;
 
         // Parse NUMITEMS/DURATION from fallback HTML (cache path)
@@ -3687,28 +3705,36 @@ export class RendererLite {
           this._parseDurationComments(result.fallback, widget);
         }
 
-        return iframe;
+        return true;
       }
       html = result;
     }
+    if (!html) return false;
 
-    if (html) {
-      // Parse NUMITEMS/DURATION HTML comments for dynamic widget duration
-      // Format: <!-- NUMITEMS=5 --> and <!-- DURATION=30 -->
-      this._parseDurationComments(html, widget);
+    // Parse NUMITEMS/DURATION HTML comments for dynamic widget duration
+    // Format: <!-- NUMITEMS=5 --> and <!-- DURATION=30 -->
+    this._parseDurationComments(html, widget);
 
-      const blob = new Blob([html], { type: 'text/html' });
-      const blobUrl = URL.createObjectURL(blob);
-      iframe.src = blobUrl;
+    const blob = new Blob([html], { type: 'text/html' });
+    const blobUrl = URL.createObjectURL(blob);
+    iframe.removeAttribute('srcdoc');
+    iframe.src = blobUrl;
 
-      // Track blob URL for lifecycle management
-      this.trackBlobUrl(blobUrl);
-    } else {
-      this.log.warn(`No HTML for widget ${widget.id}`);
-      iframe.srcdoc = '<div style="padding:20px;">Widget content unavailable</div>';
-    }
+    // Track blob URL for lifecycle management
+    this.trackBlobUrl(blobUrl);
+    return true;
+  }
 
-    return iframe;
+  /** Ask again for the HTML of a widget that had none, until it comes or the widget is removed */
+  _retryWidgetHtml(iframe, widget) {
+    setTimeout(async () => {
+      if (!iframe.isConnected) return;
+      if (await this._loadWidgetHtml(iframe, widget).catch(() => false)) {
+        this.log.info(`HTML for widget ${widget.id} is available now`);
+      } else {
+        this._retryWidgetHtml(iframe, widget);
+      }
+    }, WIDGET_HTML_RETRY_MS);
   }
 
   /**

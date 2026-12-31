@@ -3817,6 +3817,61 @@ describe('RendererLite', () => {
     });
   });
 
+  describe('Widget without content', () => {
+    const URL_OF_WIDGET = '/player/api/v2/widgets/7/r1/w1';
+    let frame;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      mockGetWidgetHtml.mockResolvedValue('');
+      const rendered = renderer.renderLayout(`
+        <layout width="1920" height="1080" duration="600">
+          <region id="r1" width="1920" height="1080" top="0" left="0">
+            <media id="w1" type="ticker" render="html" duration="600"><options/><raw/></media>
+          </region>
+        </layout>
+      `, 7);
+      await vi.advanceTimersByTimeAsync(10000);
+      await rendered;
+      frame = renderer.regions.get('r1').widgetElements.get('w1');
+      expect(frame.srcdoc).toContain('Widget content unavailable');
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ['an address', { url: URL_OF_WIDGET }, URL_OF_WIDGET],
+      ['text', '<p>The news</p>', 'blob:'],
+    ])('shows its content when it becomes available as %s', async (_, content, src) => {
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(frame.srcdoc).toContain('Widget content unavailable');
+
+      mockGetWidgetHtml.mockResolvedValue(content);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(frame.src).toContain(src);
+      expect(frame.hasAttribute('srcdoc')).toBe(false); // A browser prefers it to src
+
+      mockGetWidgetHtml.mockClear();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(mockGetWidgetHtml).not.toHaveBeenCalled();
+    });
+
+    it('asks again after the question failed', async () => {
+      mockGetWidgetHtml.mockRejectedValueOnce(new Error('store is gone'));
+      await vi.advanceTimersByTimeAsync(30000);
+      mockGetWidgetHtml.mockResolvedValue({ url: URL_OF_WIDGET });
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(frame.src).toContain(URL_OF_WIDGET);
+    });
+
+    it('does not ask any more once it is removed', async () => {
+      renderer.stopCurrentLayout();
+      mockGetWidgetHtml.mockClear();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(mockGetWidgetHtml).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Layout-to-layout transitions (#337)', () => {
     describe('parseXlf: layoutTransitionIn attributes', () => {
       it('returns null layoutTransitionIn when attribute is absent (backwards compat)', () => {
