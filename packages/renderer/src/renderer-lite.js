@@ -3480,10 +3480,10 @@ export class RendererLite {
   }
 
   /**
-   * Render PDF widget — single reusable canvas, page-by-page cycling.
+   * Render PDF widget — page-by-page cycling, the next page drawn out of sight.
    *
    * Memory strategy:
-   * - One canvas is created and reused for all pages (no DOM churn)
+   * - Two canvases are created and reused for all pages (no DOM churn)
    * - Each page is rendered sequentially (avoids concurrent render errors)
    * - page.cleanup() releases PDF.js internal page buffers after each render
    * - loadingTask.destroy() releases the entire document on widget teardown
@@ -3537,7 +3537,7 @@ export class RendererLite {
       const timePerPage = (duration * 1000) / totalPages;
       this.log.info(`[pdf] PDF loaded: ${totalPages} pages, ${duration}s duration, ${(timePerPage / 1000).toFixed(1)}s/page`);
 
-      // Measure page size from first page to set up the single reusable canvas
+      // Measure page size from first page to set up the canvases
       const page1 = await pdf.getPage(1);
       const viewport0 = page1.getViewport({ scale: 1 });
       const scale = Math.min(region.width / viewport0.width, region.height / viewport0.height);
@@ -3551,84 +3551,130 @@ export class RendererLite {
       const ctx = canvas.getContext('2d');
       container.appendChild(canvas);
 
+      // PDF.js paints a page white and its photographs last, up to a second later: that happens
+      // here, out of sight, while the page before is on the screen.
+      const nextCanvas = document.createElement('canvas');
+      nextCanvas.width = canvas.width;
+      nextCanvas.height = canvas.height;
+      const nextCtx = nextCanvas.getContext('2d');
+
       // Page indicator (bottom-right, v1-style pill) — debug only
       const indicator = document.createElement('div');
       indicator.style.cssText = 'position:absolute;bottom:10px;right:10px;background:rgba(0,0,0,0.7);color:white;padding:8px 12px;border-radius:4px;font:14px system-ui;z-index:1;';
       if (!isDebug()) indicator.style.display = 'none';
       container.appendChild(indicator);
 
-      let currentPage = 1;
-      let cycleTimer = null;
-      let activeRenderTask = null;
-      let stopped = false;
+      let shown = 0;      // The page on the screen, 0 for none
+      let drawn = 0;      // The page that is complete on nextCanvas, 0 for none
+      let drawing = null; // The drawing under way: { number, task, cancelled, done }
+      let turn = null;    // The turn of the widget on the screen: { timer, stopped, lastPage }
 
-      // Render one page at a time on the single canvas. Sequential scheduling
-      // (setTimeout after render completes) avoids the "Cannot use the same
-      // canvas during multiple render() operations" error from PDF.js.
-      const cyclePage = async () => {
-        if (stopped) return;
-        indicator.textContent = `Page ${currentPage} / ${totalPages}`;
-
-        const page = await pdf.getPage(currentPage);
-        const scaledViewport = page.getViewport({ scale });
-
-        // Clear and render on the reusable canvas
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        activeRenderTask = page.render({ canvasContext: ctx, viewport: scaledViewport });
-        try {
-          await activeRenderTask.promise;
-        } catch (e) {
-          // RenderingCancelledException is expected when stopped during render
-          if (stopped) return;
-          throw e;
-        }
-        activeRenderTask = null;
-        page.cleanup(); // Release PDF.js internal page buffers
-
-        // Schedule next page (only after current render completes)
-        if (totalPages > 1 && !stopped) {
-          cycleTimer = setTimeout(() => {
-            if (currentPage >= totalPages && this._isTimeOver(region)) return;
-            currentPage = currentPage >= totalPages ? 1 : currentPage + 1;
-            cyclePage();
-          }, timePerPage);
-        }
+      const cancelDrawing = () => {
+        if (!drawing) return;
+        drawing.cancelled = true;
+        drawing.task?.cancel();
       };
 
-      await cyclePage();
+      // Draw a page on nextCanvas. One at a time: PDF.js refuses a second drawing on the same canvas
+      // until the first one has ended or was cancelled.
+      const draw = (number) => {
+        if (drawing?.number === number && !drawing.cancelled) return drawing.done;
+        if (!drawing && drawn === number) return Promise.resolve();
+        cancelDrawing();
+        const job = { number, task: null, cancelled: false };
+        drawing = job;
+        job.done = (async () => {
+          let page = null;
+          try {
+            if (job.cancelled) return;
+            page = await pdf.getPage(number);
+            if (job.cancelled) return;
+            drawn = 0;
+            job.task = page.render({ canvasContext: nextCtx, viewport: page.getViewport({ scale }) });
+            await job.task.promise;
+            drawn = number;
+          } catch (error) {
+            if (!job.cancelled) throw error;
+          } finally {
+            page?.cleanup(); // Release PDF.js internal page buffers
+            if (drawing === job) drawing = null;
+          }
+        })();
+        return job.done;
+      };
+
+      // Put the page of nextCanvas on the screen, in one step
+      const show = (number) => {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(nextCanvas, 0, 0);
+        shown = number;
+        indicator.textContent = `Page ${number} / ${totalPages}`;
+      };
+
+      // Draw a page now and show it when it is due. The times count from the start of the turn, so
+      // the time a page takes to draw is not taken from the last one.
+      const showWhenDue = async (number, due, current) => {
+        let ready = true;
+        try {
+          await draw(number);
+        } catch (error) {
+          this.log.error(`PDF page ${number} could not be drawn:`, error);
+          this._reportWidgetError(widget, region, error);
+          ready = false; // The page before stays
+        }
+        if (current.stopped) return;
+        current.timer = setTimeout(() => {
+          if (number === 1 && this._isTimeOver(region)) return;
+          if (ready) show(number);
+          showWhenDue(number % totalPages + 1, due + timePerPage, current);
+        }, Math.max(0, due - performance.now()));
+      };
+
+      await draw(1);
+      show(1);
 
       // Pause: stop page cycling (called by _hideWidget during region cycling / replay)
-      // A page that stays on the screen is drawn to its end; else the active render is cancelled.
-      let cancelPromise = null;
+      // With keepPicture the widget stays on the screen: a first page under way is still shown.
       container._pdfCleanup = (keepPicture = false) => {
-        stopped = true;
-        if (cycleTimer) clearTimeout(cycleTimer);
-        cycleTimer = null;
-        if (activeRenderTask && !keepPicture) {
-          const task = activeRenderTask;
-          activeRenderTask = null;
-          task.cancel();
-          cancelPromise = task.promise.catch(() => {}); // wait for cancellation to propagate
+        if (turn) {
+          clearTimeout(turn.timer);
+          if (keepPicture && !shown) turn.lastPage = true;
+          else turn.stopped = true;
         }
+        if (drawing?.number !== 1) cancelDrawing(); // The next turn starts with page 1
       };
 
-      // Resume: restart page cycling from page 1 (called by _showWidget on reuse)
-      // Always cleanup first — the PDF may still be rendering from preload
-      // (pre-create starts cyclePage immediately, but the widget isn't "shown"
-      // until the layout swap, so _pdfCleanup was never called).
+      // Resume: page 1 now and the others in their time (called by _showWidget)
       container._pdfResume = async () => {
-        container._pdfCleanup(); // stop any in-flight render
-        if (cancelPromise) { await cancelPromise; cancelPromise = null; }
-        stopped = false;
-        currentPage = 1;
-        cyclePage();
+        container._pdfCleanup();
+        const current = { timer: null, stopped: false, lastPage: false };
+        turn = current;
+        const start = performance.now();
+        if (shown !== 1) {
+          if (drawing || drawn !== 1) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height); // Not the page of last time
+            shown = 0;
+            try {
+              await draw(1);
+            } catch (error) {
+              this.log.error('PDF page 1 could not be drawn:', error);
+              this._reportWidgetError(widget, region, error);
+            }
+            if (current.stopped) return;
+          }
+          if (drawn === 1) show(1);
+        }
+        if (totalPages > 1 && !current.lastPage) showWhenDue(2, start + timePerPage, current);
       };
 
       // Destroy: release GPU + PDF resources (called on element removal / eviction)
       container._pdfDestroy = () => {
         container._pdfCleanup();
-        canvas.width = 0;
-        canvas.height = 0;
+        cancelDrawing();
+        for (const surface of [canvas, nextCanvas]) {
+          surface.width = 0;
+          surface.height = 0;
+        }
         const task = loadingTask;
         loadingTask = null;
         task?.destroy().catch((error) => this.log.warn('PDF was not closed cleanly:', error));
