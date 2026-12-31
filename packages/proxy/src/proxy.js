@@ -373,7 +373,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     const { syncGroupId } = req.query;
     if (!syncGroupId) return res.status(400).json({ error: 'syncGroupId is required' });
 
-    const result = await discoverSyncLead({ syncGroupId: String(syncGroupId), timeout: 10000 });
+    const result = await discoverSyncLead({ syncGroupId: String(syncGroupId), cmsUrl: currentPwaConfig?.cmsUrl, timeout: 10000 });
     if (result) {
       res.json(result);
     } else {
@@ -394,7 +394,9 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     }
 
     const advertPort = port || 8765;
-    currentAdvert = advertiseSyncService({ port: advertPort, syncGroupId: String(syncGroupId), displayId: displayId || 'unknown' });
+    currentAdvert = advertiseSyncService({
+      port: advertPort, syncGroupId: String(syncGroupId), displayId: displayId || 'unknown', cmsUrl: currentPwaConfig?.cmsUrl,
+    });
     logServer.info(`mDNS: advertising sync group ${syncGroupId} on port ${advertPort} (runtime)`);
     res.json({ ok: true, syncGroupId, port: advertPort });
   });
@@ -1577,7 +1579,7 @@ export function startServer({ port = 8765, listenAddress = 'localhost', pwaPath,
 
       // Advertise sync relay via mDNS if this is a lead
       if (isLead && syncGroupId) {
-        advertiseSyncService({ port, syncGroupId: String(syncGroupId), displayId: displayId || 'unknown' });
+        advertiseSyncService({ port, syncGroupId: String(syncGroupId), displayId: displayId || 'unknown', cmsUrl: pwaConfig?.cmsUrl });
         logServer.info(`mDNS: advertising sync group ${syncGroupId} on port ${port}`);
       }
 

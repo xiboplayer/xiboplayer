@@ -47,13 +47,17 @@ Starting in v0.7.1, followers discover the lead automatically via mDNS — no ma
 
 1. **Lead advertises** — when the proxy server starts with `isLead: true`, it publishes an mDNS service:
    - Service type: `_xibo-sync._tcp`
-   - Service name: `xibo-sync-{syncGroupId}`
-   - TXT record: `{ syncGroupId, displayId }`
+   - Service name: `xibo-sync-{syncGroupId}-{random}`
+   - TXT record: `{ syncGroupId, displayId, cms }`, where `cms` is a hash of the CMS address (never of the CMS key)
    - Port: the server's HTTP port (same port as the WebSocket relay)
 
-2. **Follower discovers** — on each collection cycle, the PWA calls `GET /system/discover-lead?syncGroupId=X`. The proxy server browses for `_xibo-sync._tcp`, matches the syncGroupId in the TXT record, and returns `{ host, port }`.
+2. **Follower discovers** — on each collection cycle, the PWA calls `GET /system/discover-lead?syncGroupId=X`. The proxy server browses for `_xibo-sync._tcp`, matches both the syncGroupId and the CMS in the TXT record, and returns `{ host, port }`. Two walls of different CMSs can therefore have the same group number on one network. Configure all screens of a wall with the same CMS address.
 
 3. **Fallback** — if mDNS discovery times out (10s), the follower falls back to the CMS-provided IP (existing behavior). The feature is purely additive.
+
+### Updating a wall
+
+Leads of an older version do not say of which CMS they are. A newer follower joins such a lead only when no lead of its own CMS answers within 10 seconds, so the screens of a wall can be updated in any order. Older followers still find a newer lead.
 
 ### LAN IP Detection
 
@@ -352,6 +356,7 @@ wave-down:            diagonal-br:          simultaneous:
 ### mDNS discovery not working
 - Verify lead and followers are on the same subnet
 - Check lead logs for `mDNS: advertising sync group X on port Y`
+- Check follower logs for `Sync group X: not joined, lead of another CMS`: the lead that was found belongs to another CMS, or its config has another address of the same CMS
 - Test discovery: `curl http://localhost:<follower-port>/system/discover-lead?syncGroupId=X`
 - If mDNS fails, the CMS-provided IP is used as fallback — check CMS display settings
 - UDP port 5353 must not be blocked between players

@@ -85,7 +85,7 @@ Creates the app and starts listening. Returns `Promise<{ server, port }>`.
 | Route | Method | Description |
 |-------|--------|-------------|
 | `/system/lan-ip` | GET | Returns `{ ip }` — machine's LAN IPv4 address |
-| `/system/discover-lead` | GET | mDNS browse for sync lead. Query: `syncGroupId`. Returns `{ host, port }` or 404 |
+| `/system/discover-lead` | GET | mDNS browse for the lead of that group of the configured CMS. Query: `syncGroupId`. Returns `{ host, port }` or 404 |
 | `/system/advertise-sync` | POST | Start mDNS advertisement. Body: `{ syncGroupId, port, displayId }` |
 
 ### ContentStore Routes
