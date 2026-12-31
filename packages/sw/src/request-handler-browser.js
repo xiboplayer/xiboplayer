@@ -48,7 +48,7 @@
  * @property {string} token  - JWT bearer (no 'Bearer ' prefix)
  */
 
-import { createLogger, PLAYER_API } from '@xiboplayer/utils';
+import { chunkPieces, createLogger, PLAYER_API } from '@xiboplayer/utils';
 import {
   isStaticPage,
   isXmdsFileRequest,
@@ -225,15 +225,10 @@ export class RequestHandlerBrowser {
     const chunkSize = metadata.chunkSize || (50 * 1024 * 1024);
     const end = Math.min(range.end ?? size - 1, size - 1);
     const parts = [];
-    for (let at = range.start; at <= end;) {
-      const chunk = Math.floor(at / chunkSize);
-      const last = Math.min(end, (chunk + 1) * chunkSize - 1);
-      const response = await this.contentStore.getChunkResponse(key, chunk, {
-        start: at % chunkSize, end: last % chunkSize,
-      });
+    for (const { chunk, ...bytes } of chunkPieces(range.start, end, chunkSize)) {
+      const response = await this.contentStore.getChunkResponse(key, chunk, bytes);
       if (!response) break; // a part may be shorter than asked for
       parts.push(await response.blob());
-      at = last + 1;
     }
     if (!parts.length) return null;
 

@@ -19,7 +19,7 @@ import express from 'express';
 import cors from 'cors';
 
 const execPromise = promisify(exec);
-import { createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
+import { chunkPieces, createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
 import { isNamedCmsFile } from './cms-files.js';
 import { readNewCmsAddress } from './cms-transfer.js';
 import { ContentStore } from './content-store.js';
@@ -168,16 +168,11 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     return Math.min(chunk * chunkSize, totalSize) - 1;
   });
   if (!part) return;
-  const { start, end } = part;
-  const responseLen = end - start + 1;
-  const startChunk = Math.floor(start / chunkSize);
-  const endChunk = Math.floor(end / chunkSize);
+  const pieces = chunkPieces(part.start, part.end, chunkSize);
 
   // Stream chunks sequentially with backpressure handling.
   // Without backpressure, res.write() queues data in memory when the
   // client reads slower than disk I/O, causing multi-GB heap growth.
-  let bytesWritten = 0;
-  let currentChunk = startChunk;
   let destroyed = false;
   let activeStream = null;
 
@@ -188,21 +183,15 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
   });
 
   const writeNextChunk = () => {
-    if (destroyed || currentChunk > endChunk || bytesWritten >= responseLen) {
-      if (!destroyed) res.end();
+    if (destroyed) return;
+    const { value: piece, done } = pieces.next();
+    if (done) {
+      res.end();
       return;
     }
 
-    const chunkStart = currentChunk * chunkSize;
-    const chunkEnd = Math.min(chunkStart + chunkSize - 1, totalSize - 1);
-
-    // Calculate the byte range within this chunk
-    const readStart = currentChunk === startChunk ? start - chunkStart : 0;
-    const readEnd = currentChunk === endChunk ? end - chunkStart : chunkEnd - chunkStart;
-
-    const stream = store.getChunkReadStream(key, currentChunk, {
-      start: readStart, end: readEnd,
-    });
+    const { chunk, ...bytes } = piece;
+    const stream = store.getChunkReadStream(key, chunk, bytes);
 
     if (!stream) {
       // Deleted since the answer started
@@ -211,10 +200,8 @@ function serveChunkedFile(req, res, store, key, meta, contentType) {
     }
 
     activeStream = stream;
-    currentChunk++;
     stream.on('data', (data) => {
       if (destroyed) { stream.destroy(); return; }
-      bytesWritten += data.length;
       const ok = res.write(data);
       if (!ok) {
         // Backpressure: pause reading until client drains

@@ -12,6 +12,7 @@ export { fetchWithRetry } from './fetch-retry.js';
 export { openIDB, queryByIndex, deleteByIds, countByIndex, trimOldest } from './idb.js';
 export { CmsApiClient, CmsApiError } from './cms-api.js';
 export { withoutTrailingSlashes } from './url.js';
+export { chunkPieces } from './chunks.js';
 
 /**
  * CMS Player API base path — all media, dependencies, and widgets are served
