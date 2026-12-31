@@ -66,6 +66,9 @@ const sdkVersions: Record<string, string> = {};
 /** A submission without an answer for this long does not hold back the next one */
 const SUBMISSION_LIMIT_MS = 10 * 60_000;
 
+// The show signal for a new round of the same layout comes within ten seconds. If the lead died, it never comes.
+const SHOW_SIGNAL_LIMIT_MS = 15_000;
+
 interface SubmissionOptions {
   name: string;
   pendingFlag: '_pendingFollowerStats' | '_pendingFollowerLogs';
@@ -115,6 +118,8 @@ export class PwaPlayer {
   private _pendingSyncGroup: string | null = null; // Latest group observed on a layout while debouncing
   private _currentLayoutEnableStat: boolean = true; // enableStat from current layout XLF
   private _probeTimer: any = null; // Debounce timer for duration probing
+  private _replayTimer: ReturnType<typeof setTimeout> | undefined; // Limit of the wait for the show signal
+  private _ownPreparation: Promise<boolean> | null = null; // The last layout that the core asked for
   private _mediaStatusTimer: ReturnType<typeof setTimeout> | null = null; // Debounce timer for media status check
   private _pendingFollowerStats: any[] | null = null; // In-flight stats delegated to lead
   private _pendingFollowerLogs: any[] | null = null; // In-flight logs delegated to lead
@@ -773,7 +778,9 @@ export class PwaPlayer {
     });
 
     this.core.on(E.LAYOUT_PREPARE_REQUEST, async (layoutId: number) => {
-      const ready = await this.prepareLayout(layoutId);
+      const together = this.core.waitsForShowSignal();
+      this._ownPreparation = this.prepareLayout(layoutId, !together);
+      const ready = await this._ownPreparation;
       // Non-sync or no layout playing yet: show immediately.
       // Sync transitions: onLayoutShow handles showing with stagger.
       if (ready && (!this.syncManager || this.renderer.getCurrentLayoutId() === null)) {
@@ -953,7 +960,7 @@ export class PwaPlayer {
         await this.overlays.update();
         if (!this.scheduledLayoutIds.has(layoutId)) return;
       }
-      const ready = await this.prepareLayout(layoutId);
+      const ready = await this.prepareLayout(layoutId, true);
       // While another layout plays it waits for its turn, unless it was pushed
       if (ready && (!this.renderer.isLayoutPlaying() || this.core.isPushedLayout(layoutId))) {
         this.renderer.showLayout(layoutId);
@@ -1174,6 +1181,8 @@ export class PwaPlayer {
           log.info(`[Sync] Video start: layout ${layoutId} region ${regionId}`);
           this.renderer.resumeRegionMedia?.(regionId);
         },
+        // Lead: the show signal waits for this display too
+        ownPreparation: () => this._ownPreparation,
         // Lead: follower delegated stats — submit on their behalf
         onStatsReport: async (followerId: string, statsXml: string, ack: () => void) => {
           log.info(`[Sync] Submitting stats for follower ${followerId}`);
@@ -2014,6 +2023,7 @@ export class PwaPlayer {
    */
   private setupRendererEventHandlers() {
     this.renderer.on('layoutStart', (layoutId: number, _layout: any) => {
+      clearTimeout(this._replayTimer);
       this.contentStarted();
       log.info('Layout started:', layoutId);
       this.updateStatus(`Playing layout ${layoutId}`);
@@ -2048,7 +2058,7 @@ export class PwaPlayer {
       }
     });
 
-    this.renderer.on('layoutEnd', (layoutId: number, { replaced = false } = {}) => {
+    this.renderer.on('layoutEnd', (layoutId: number, { replaced = false, restarted = false } = {}) => {
       log.info('Layout ended:', layoutId);
 
       // Record play at END so maxPlaysPerHour doesn't interrupt the current play.
@@ -2064,7 +2074,8 @@ export class PwaPlayer {
         });
       }
 
-      if (replaced) return;
+      // Its new version, or its next round, starts in the same moment
+      if (replaced || restarted) return;
 
       // If a new layout is already rendering or being prepared (async fetch),
       // skip advance — the transition was already handled by the caller.
@@ -2321,17 +2332,44 @@ export class PwaPlayer {
   }
 
   /**
+   * Make the next round of the playing layout ready. It starts at the show
+   * signal, together with the other displays of the group.
+   */
+  private async prepareReplay(layoutId: number): Promise<boolean> {
+    clearTimeout(this._replayTimer);
+    this._replayTimer = setTimeout(() => {
+      if (!this.renderer.isReplayWaiting()) return;
+      log.warn(`No show signal for layout ${layoutId}, starting it without the other displays`);
+      this.renderer.showLayout(layoutId);
+    }, SHOW_SIGNAL_LIMIT_MS);
+
+    let xlf: string | null = null;
+    try {
+      xlf = await this.layoutRenewal.find(layoutId);
+      if (xlf) await this.fetchWidgetHtml(xlf, layoutId);
+    } catch (error) {
+      log.warn(`Failed to read the new version of layout ${layoutId}, keeping the old one:`, error);
+      xlf = null;
+    }
+    await this.renderer.prepareReplay(layoutId, xlf ?? undefined);
+    return this.renderer.getCurrentLayoutId() === layoutId;
+  }
+
+  /**
    * Prepare and render layout (Platform-specific logic).
    * If its files are not here, the rotation goes on with the other layouts.
+   * @param replayNow - Start the playing layout again at once, not at the show signal
    * @returns can the layout be shown?
    */
-  private async prepareLayout(layoutId: number): Promise<boolean> {
+  private async prepareLayout(layoutId: number, replayNow = false): Promise<boolean> {
     // Same layout replay — show its new version if the CMS sent one, or use
     // the renderer's built-in replay path which re-emits layoutStart,
     // restarts timer and widget cycling.
     if (this.renderer.getCurrentLayoutId() === layoutId) {
       log.debug(`Layout ${layoutId} replay`);
       try {
+        if (!replayNow) return await this.prepareReplay(layoutId);
+        if (this.renderer.isReplayWaiting()) return false; // the show signal starts it
         if (await this.layoutRenewal.renew(layoutId)) return true;
         // Another layout took its place meanwhile
         if (this.renderer.getCurrentLayoutId() !== layoutId) return false;
@@ -3368,6 +3406,7 @@ export class PwaPlayer {
    * Cleanup
    */
   cleanup() {
+    clearTimeout(this._replayTimer);
     this.core?.cleanup();
     this.renderer?.cleanup();
 

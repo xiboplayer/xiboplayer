@@ -87,6 +87,9 @@ export class RendererLite {
   resume(): void;
   isPaused(): boolean;
   showLayout(layoutId?: number): void;
+  /** Make the next round of the playing layout ready; it starts at showLayout() */
+  prepareReplay(layoutId: number, xlfXml?: string): Promise<void>;
+  isReplayWaiting(): boolean;
   getCurrentLayoutId(): number | null;
   getCurrentLayoutTags(): string[];
 

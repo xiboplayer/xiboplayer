@@ -376,6 +376,46 @@ describe('SyncManager', () => {
 
       expect(leadOnShow).toHaveBeenCalledWith('300');
     });
+
+    describe('while the lead itself is not ready', () => {
+      const change = async (ownPreparation) => {
+        const shown = vi.fn();
+        lead = new SyncManager({
+          displayId: 'pwa-lead', syncConfig: makeSyncConfig(true), onLayoutShow: shown, ownPreparation,
+        });
+        follower1 = new SyncManager({
+          displayId: 'pwa-f1', syncConfig: makeSyncConfig(false),
+          onLayoutChange: (layoutId) => follower1.reportReady(layoutId),
+        });
+        lead.start();
+        follower1.start();
+        await tick();
+        lead.requestLayoutChange('100');
+        return shown;
+      };
+
+      it('should show the layout when the lead is ready', async () => {
+        const shown = await change(() => new Promise(resolve => setTimeout(resolve, 3000)));
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(shown).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(shown).toHaveBeenCalledTimes(1);
+      });
+
+      it('should go on after the timeout', async () => {
+        const shown = await change(() => new Promise(() => {}));
+        await vi.advanceTimersByTimeAsync(9000);
+        expect(shown).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(shown).toHaveBeenCalledTimes(1);
+      });
+
+      it('should go on when the lead cannot prepare it', async () => {
+        const shown = await change(() => Promise.reject(new Error('broken')));
+        await vi.advanceTimersByTimeAsync(200);
+        expect(shown).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   describe('Video Start', () => {

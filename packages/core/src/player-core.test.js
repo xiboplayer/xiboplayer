@@ -1854,6 +1854,21 @@ describe('PlayerCore', () => {
         expect(spy).toHaveBeenCalledWith(100);
       });
 
+      it.each([
+        ['on a follower without its lead', { isLead: false }, true],
+        ['if only this display shows the layout', { isLead: true }, false],
+      ])('should not wait for the show signal %s', (_, syncConfig, syncEvent) => {
+        const asked = [];
+        core.on('layout-prepare-request', () => asked.push(core.waitsForShowSignal()));
+        core.syncConfig = syncConfig;
+        core.syncManager = { requestLayoutChange: vi.fn(async () => {}), stop: vi.fn(), transport: { connected: false } };
+        mockSchedule.isSyncEvent.mockReturnValue(syncEvent);
+
+        core.advanceToNextLayout();
+
+        expect(asked).toEqual([false]);
+      });
+
       it('should replay current layout when queue returns null', () => {
         const spy = createSpy();
         core.on('layout-prepare-request', spy);

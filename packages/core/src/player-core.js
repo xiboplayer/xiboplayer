@@ -242,6 +242,7 @@ export class PlayerCore extends EventEmitter {
 
     // Guard: layout currently being prepared (async prepareAndRenderLayout in flight)
     this._preparingLayoutId = null;
+    this._waitsForShowSignal = false; // see waitsForShowSignal()
 
     // Cache analyzer for stale media detection and storage health
     this.cacheAnalyzer = this.cache ? new CacheAnalyzer(this.cache) : null;
@@ -997,6 +998,14 @@ export class PlayerCore extends EventEmitter {
     if (this._preparingLayoutId === layoutId) this._preparingLayoutId = null;
   }
 
+  /**
+   * To be asked while LAYOUT_PREPARE_REQUEST is handled: do all displays of the
+   * group show this layout together, at the show signal?
+   */
+  waitsForShowSignal() {
+    return this._waitsForShowSignal;
+  }
+
   /** Was this layout pushed to the screen in place of the schedule (XMR changeLayout)? */
   isPushedLayout(layoutId) {
     return this._layoutOverride?.type === 'change' && this._layoutOverride.layoutId === layoutId;
@@ -1233,11 +1242,13 @@ export class PlayerCore extends EventEmitter {
         // Lead must render the layout itself (not just coordinate followers).
         // Emit layout-prepare-request so the renderer builds it, while
         // requestLayoutChange coordinates the show timing with followers.
+        this._waitsForShowSignal = true;
         this._preparingLayoutId = layoutId;
         this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
         this.syncManager.requestLayoutChange(layoutId).catch(err => {
           log.error('[Sync] Layout change failed:', err);
         });
+        this._waitsForShowSignal = false;
         return;
       } else if (this.syncManager.transport?.connected) {
         log.info(`[Sync] Follower waiting for lead signal (not advancing independently)`);
