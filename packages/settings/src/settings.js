@@ -101,6 +101,9 @@ export class DisplaySettings extends EventEmitter {
 
       // SSP (ad space)
       isSspEnabled: false,
+
+      // Show a changed layout at once, not when it starts again
+      expireModifiedLayouts: false,
     };
   }
 
@@ -164,6 +167,9 @@ export class DisplaySettings extends EventEmitter {
 
     // SSP
     this.settings.isSspEnabled = this.parseBoolean(settings.isAdspaceEnabled || settings.IsAdspaceEnabled);
+
+    // Changed layouts
+    this.settings.expireModifiedLayouts = this.parseBoolean(settings.expireModifiedLayouts ?? settings.ExpireModifiedLayouts);
 
     // Detect changes
     if (oldInterval !== this.settings.collectInterval) {

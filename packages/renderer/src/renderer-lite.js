@@ -313,7 +313,8 @@ export class RendererLite {
     // State
     this.currentLayout = null;
     this.currentLayoutId = null;
-    this._preloadingLayoutId = null; // Set during preload for blob URL tracking
+    this._preloadingLayoutId = null; // Set during preload, for the widgets created in it
+    this._preloadingBlobUrls = null; // Blob URLs of the layout being preloaded
     this._preloadingPromise = null;  // Promise for in-flight preload (await instead of skip)
     this.regions = new Map(); // regionId => { element, widgets, currentIndex, timer }
     this.layoutTimer = null;
@@ -961,7 +962,12 @@ export class RendererLite {
    * @param {string} blobUrl - Blob URL to track
    */
   trackBlobUrl(blobUrl) {
-    const layoutId = this._preloadingLayoutId || this.currentLayoutId || 0;
+    if (this._preloadingBlobUrls) {
+      this._preloadingBlobUrls.add(blobUrl);
+      return;
+    }
+
+    const layoutId = this.currentLayoutId || 0;
 
     if (!layoutId) {
       this.log.warn('trackBlobUrl called without currentLayoutId, tracking under key 0');
@@ -1743,7 +1749,20 @@ export class RendererLite {
   // ── Layout Rendering ──────────────────────────────────────────────
 
   /**
-   * Render a layout
+   * Whether the XLF is another version of the layout that is playing. The CMS
+   * keeps the number of a layout when only a playlist inside it changes.
+   * @param {number} layoutId
+   * @param {string} xlfXml
+   * @returns {boolean}
+   */
+  isLayoutChanged(layoutId, xlfXml) {
+    const playing = this.currentLayoutId === layoutId ? this.currentLayout?.xlfXml : null;
+    return !!playing && !!xlfXml && playing !== xlfXml;
+  }
+
+  /**
+   * Render a layout. The layout that is already playing starts again with the
+   * same elements, unless the XLF is a new version of it.
    * @param {string} xlfXml - XLF XML content
    * @param {number} layoutId - Layout ID
    * @returns {Promise<void>}
@@ -1751,6 +1770,10 @@ export class RendererLite {
   async renderLayout(xlfXml, layoutId) {
     try {
       this.log.info(`Rendering layout ${layoutId}`);
+
+      if (this.isLayoutChanged(layoutId, xlfXml) && await this._renewCurrentLayout(xlfXml, layoutId)) {
+        return;
+      }
 
       // Check if we're replaying the same layout
       const isSameLayout = this.currentLayoutId === layoutId;
@@ -1816,6 +1839,7 @@ export class RendererLite {
 
       // Parse XLF
       const layout = this.parseXlf(xlfXml);
+      layout.xlfXml = xlfXml;
       this.currentLayout = layout;
       this.currentLayoutId = layoutId;
 
@@ -3686,6 +3710,17 @@ export class RendererLite {
   }
 
   /**
+   * Whether a layout is in the pool; with an XLF, whether it is that version.
+   * @param {number} layoutId
+   * @param {string} [xlfXml]
+   * @returns {boolean}
+   */
+  hasPreloadedLayout(layoutId, xlfXml) {
+    const loaded = this.layoutPool.get(layoutId)?.layout.xlfXml;
+    return this.layoutPool.has(layoutId) && (!xlfXml || !loaded || loaded === xlfXml);
+  }
+
+  /**
    * Preload a layout into the pool as a warm (hidden) entry.
    * Creates the full DOM hierarchy (regions + widgets) in a hidden container,
    * pre-fetches media, but does NOT start widget cycling or layout timer.
@@ -3696,21 +3731,21 @@ export class RendererLite {
    * @param {number} layoutId - Layout ID
    * @returns {Promise<boolean>} true if preload succeeded, false on failure
    */
-  hasPreloadedLayout(layoutId) {
-    return this.layoutPool.has(layoutId);
-  }
-
   async preloadLayout(xlfXml, layoutId) {
-    // Don't preload if already in pool
-    if (this.layoutPool.has(layoutId)) {
-      this.log.info(`Layout ${layoutId} already in preload pool, skipping`);
-      return true;
-    }
-
     // Don't preload the currently playing layout
     if (this.currentLayoutId === layoutId) {
       this.log.info(`Layout ${layoutId} is current, skipping preload`);
       return true;
+    }
+
+    // Don't preload if already in pool
+    if (this.hasPreloadedLayout(layoutId, xlfXml)) {
+      this.log.info(`Layout ${layoutId} already in preload pool, skipping`);
+      return true;
+    }
+    if (this.layoutPool.has(layoutId)) {
+      this.log.info(`Layout ${layoutId} changed since it was preloaded, loading it again`);
+      this.layoutPool.evict(layoutId);
     }
 
     // If already in-flight, wait for it instead of skipping (prevents the race
@@ -3727,11 +3762,24 @@ export class RendererLite {
   }
 
   async _doPreloadLayout(xlfXml, layoutId) {
+    const entry = await this._buildHiddenLayout(xlfXml, layoutId);
+    if (entry) this.layoutPool.add(layoutId, entry);
+    return !!entry;
+  }
+
+  /**
+   * Build a layout with all its elements in a hidden wrapper.
+   * @param {string} xlfXml
+   * @param {number} layoutId
+   * @returns {Promise<Object|null>} entry for the pool, or null on failure
+   */
+  async _buildHiddenLayout(xlfXml, layoutId) {
     try {
-      this.log.info(`Preloading layout ${layoutId} into pool...`);
+      this.log.info(`Preloading layout ${layoutId}...`);
 
       // Parse XLF
       const layout = this.parseXlf(xlfXml);
+      layout.xlfXml = xlfXml;
 
       // Calculate scale factor
       this.calculateScale(layout);
@@ -3758,8 +3806,6 @@ export class RendererLite {
         this._applyBackgroundImage(wrapper, this._mediaFileUrl(saveAs));
       }
 
-      const savedCurrentLayoutId = this.currentLayoutId;
-
       // Create regions in the hidden wrapper
       const preloadRegions = new Map();
       for (const regionConfig of layout.regions) {
@@ -3771,14 +3817,10 @@ export class RendererLite {
         preloadRegions.set(regionConfig.id, region);
       }
 
-      // Track blob URLs for the preloaded layout separately
+      // Track the blob URLs of this layout apart. currentLayoutId stays as it is:
+      // another layout may start or stop while the widgets are created.
       const preloadBlobUrls = new Set();
-      const savedLayoutBlobUrls = this.layoutBlobUrls;
-      this.layoutBlobUrls = new Map();
-      this.layoutBlobUrls.set(layoutId, preloadBlobUrls);
-
-      // Set _preloadingLayoutId so trackBlobUrl routes to the correct layout
-      // without corrupting currentLayoutId (which other code reads during awaits)
+      this._preloadingBlobUrls = preloadBlobUrls;
       this._preloadingLayoutId = layoutId;
 
       // Pre-create all widget elements
@@ -3799,42 +3841,59 @@ export class RendererLite {
         }
       }
 
-      // Restore state
-      this.currentLayoutId = savedCurrentLayoutId;
-
       // Pause all videos in preloaded layout (autoplay starts them even when hidden)
       wrapper.querySelectorAll('video').forEach(v => v.pause());
-
-      // Collect any blob URLs tracked during preload
-      const trackedBlobUrls = this.layoutBlobUrls.get(layoutId) || new Set();
-      trackedBlobUrls.forEach(url => preloadBlobUrls.add(url));
-
-      // Restore original layoutBlobUrls
-      this.layoutBlobUrls = savedLayoutBlobUrls;
 
       // Add wrapper to main container (hidden)
       this.container.appendChild(wrapper);
 
-      // Add to pool as warm
-      this.layoutPool.add(layoutId, {
+      this.log.info(`Layout ${layoutId} preloaded (${preloadRegions.size} regions)`);
+      return {
         container: wrapper,
         layout,
         regions: preloadRegions,
         blobUrls: preloadBlobUrls,
-      });
-
-      this.log.info(`Layout ${layoutId} preloaded into pool (${preloadRegions.size} regions)`);
-      return true;
+      };
 
     } catch (error) {
       this.log.error(`Preload failed for layout ${layoutId}:`, error);
-      return false;
+      return null;
     } finally {
       if (this._preloadingLayoutId === layoutId) {
         this._preloadingLayoutId = null;
+        this._preloadingBlobUrls = null;
         this._preloadingPromise = null;
       }
     }
+  }
+
+  /**
+   * Put a new version of the playing layout on the screen. The old version
+   * keeps playing until the new one is built.
+   * @param {string} xlfXml
+   * @param {number} layoutId
+   * @returns {Promise<boolean>} false if the new version could not be built
+   */
+  async _renewCurrentLayout(xlfXml, layoutId) {
+    this.log.info(`Layout ${layoutId} changed, loading its new version`);
+    await this._preloadingPromise; // one at a time
+    const entry = await this._buildHiddenLayout(xlfXml, layoutId);
+    if (!entry) return false;
+
+    if (this.currentLayoutId !== layoutId) {
+      // It was stopped or replaced meanwhile: keep it ready for the next time
+      this.layoutPool.evict(layoutId);
+      this.layoutPool.add(layoutId, entry);
+      return true;
+    }
+
+    // Both versions have the same number: the old one leaves the pool first
+    const { alreadyEmittedEnd } = this._leaveCurrentLayout();
+    this.layoutPool.add(layoutId, entry);
+    this._activatePreloadedLayout(layoutId, entry, layoutId, alreadyEmittedEnd);
+    this.log.info(`Layout ${layoutId} replaced by its new version`);
+    this._logResourceStats(layoutId);
+    return true;
   }
 
   /**
@@ -3878,7 +3937,19 @@ export class RendererLite {
    * @param {Object} preloaded - pool entry from layoutPool.get(layoutId)
    */
   async _swapToPreloadedLayoutInstant(layoutId, preloaded) {
-    // ── Tear down old layout ──
+    const { oldLayoutId, alreadyEmittedEnd } = this._leaveCurrentLayout();
+    this._activatePreloadedLayout(layoutId, preloaded, oldLayoutId, alreadyEmittedEnd);
+
+    this.log.info(`Swapped to preloaded layout ${layoutId} (instant transition)`);
+    this._logResourceStats(layoutId);
+  }
+
+  /**
+   * Take the current layout off the screen, without emitting layoutEnd: that
+   * is done by _activatePreloadedLayout, once the next one is current.
+   * @returns {{oldLayoutId: number|null, alreadyEmittedEnd: boolean}}
+   */
+  _leaveCurrentLayout() {
     this.removeActionListeners();
     this._clearLayoutTimers();
 
@@ -3931,11 +4002,7 @@ export class RendererLite {
     this.currentLayoutId = null;
     this.regions.clear();
 
-    // ── Activate preloaded layout ──
-    this._activatePreloadedLayout(layoutId, preloaded, oldLayoutId, alreadyEmittedEnd);
-
-    this.log.info(`Swapped to preloaded layout ${layoutId} (instant transition)`);
-    this._logResourceStats(layoutId);
+    return { oldLayoutId, alreadyEmittedEnd };
   }
 
   /**
@@ -4131,8 +4198,10 @@ export class RendererLite {
     // the listener guard in main.ts sees the new layout already playing
     // and skips advance, while stats/tracking still run.
     // Skip if the layout timer already emitted layoutEnd (avoids double stats).
+    // `replaced`: a new version of the same layout goes on in its place.
     if (oldLayoutId && !alreadyEmittedEnd) {
-      this.emit('layoutEnd', oldLayoutId);
+      if (oldLayoutId === layoutId) this.emit('layoutEnd', oldLayoutId, { replaced: true });
+      else this.emit('layoutEnd', oldLayoutId);
     }
 
     // Update container background to match preloaded layout

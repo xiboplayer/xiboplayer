@@ -418,18 +418,20 @@ describe('RendererLite — day parts', () => {
 
   it('is right in each new play of the same layout', async () => {
     clock('10:59:59');
-    await play({ menu: [['coffee', '07:00-11:00', 600], ['paella', '11:00-16:00', 600]] });
+    const menu = [['coffee', '07:00-11:00', 600], ['paella', '11:00-16:00', 600]];
+    await play({ menu });
     clock('11:00:00'); // before the next look at the clock
-    await play({ menu: [] });
+    await play({ menu });
     expect(onScreen('menu')).toEqual(['paella']);
   });
 
   it('is right in each new play of a canvas region', async () => {
     clock('10:59:59');
     const stage = [['frame', null], ['coffee', '07:00-11:00'], ['paella', '11:00-16:00']];
-    await play({ stage }, { regionAttrs: { stage: 'type="canvas"' } });
+    const canvas = { regionAttrs: { stage: 'type="canvas"' } };
+    await play({ stage }, canvas);
     clock('11:00:00');
-    await play({ stage });
+    await play({ stage }, canvas);
     expect(onScreen('stage')).toEqual(['frame', 'paella']);
   });
 

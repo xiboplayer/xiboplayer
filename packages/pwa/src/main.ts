@@ -26,6 +26,7 @@ import { TimelineOverlay, isTimelineVisible } from './timeline-overlay.js';
 import { OverlayManager } from './overlays.js';
 import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
+import { LayoutRenewal } from './layout-renewal.js';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_DATE__: string;
@@ -105,6 +106,26 @@ class PwaPlayer {
   private _cachedMediaKeys: Set<string> = new Set(); // saveAs keys confirmed cached (avoids HEAD 404s)
   private protocolDetector: any = null; // CMS protocol auto-detector
   private dataConnectors!: DataConnectorScripts;
+  /** New version of the layout that is playing */
+  private readonly layoutRenewal = new LayoutRenewal({
+    currentLayoutId: () => this.renderer.getCurrentLayoutId(),
+    readXlf: async (layoutId) => {
+      const blob = await store.get(`${STORE_PREFIX}/layouts`, layoutId);
+      return blob ? blob.text() : null;
+    },
+    isChanged: (layoutId, xlf) => this.renderer.isLayoutChanged(layoutId, xlf),
+    isReady: async (xlf) => {
+      const { allMedia } = this.getMediaIds(xlf);
+      if (await this.checkAllMediaCached(allMedia)) return true;
+      downloadManager.prioritizeLayoutFiles(allMedia.map(String));
+      return false;
+    },
+    render: async (xlf, layoutId) => {
+      await this.fetchWidgetHtml(xlf, layoutId);
+      await this.renderer.renderLayout(xlf, layoutId);
+    },
+    immediately: () => this.displaySettings?.getSetting('expireModifiedLayouts') === true,
+  });
   private datasourceClient: DatasourceClient | null = null; // Shared xp:datasource cache (#235 G9)
   private _datasourceBridge: { destroy(): void; stats(): { subscribers: number } } | null = null;
 
@@ -1669,11 +1690,13 @@ class PwaPlayer {
       this.dataConnectors.fileReady(fileId);
     }
 
-    // Debounced duration probe — run after downloads settle
+    // Debounced duration probe and check for a new version of the layout that
+    // is playing — run after downloads settle
     if (this._probeTimer) clearTimeout(this._probeTimer);
     this._probeTimer = setTimeout(() => {
       this._probeTimer = null;
       this.probeLayoutDurations().catch(() => {});
+      this.layoutRenewal.check();
     }, 3000);
 
     // Debounced media status check — update timeline missing-media annotations
@@ -1937,13 +1960,14 @@ class PwaPlayer {
       }
     });
 
-    this.renderer.on('layoutEnd', (layoutId: number) => {
+    this.renderer.on('layoutEnd', (layoutId: number, { replaced = false } = {}) => {
       log.info('Layout ended:', layoutId);
 
       // Record play at END so maxPlaysPerHour doesn't interrupt the current play.
       // Previously recorded at layoutStart, which caused periodic collections to
       // filter the layout mid-playback (e.g., 200s video cut at 168s).
-      scheduleManager?.recordPlay(layoutId.toString());
+      // A layout replaced by its own new version goes on: that is not another play.
+      if (!replaced) scheduleManager?.recordPlay(layoutId.toString());
 
       // Track stats: end layout (only if enableStat was not disabled)
       if (this.statsCollector && this._currentLayoutEnableStat) {
@@ -1951,6 +1975,8 @@ class PwaPlayer {
           log.error('Failed to end layout stat:', err);
         });
       }
+
+      if (replaced) return;
 
       // If a new layout is already rendering or being prepared (async fetch),
       // skip advance — the transition was already handled by the caller.
@@ -2120,11 +2146,7 @@ class PwaPlayer {
 
         const nextLayoutId = next.layoutId;
 
-        // Skip if already preloaded or preload in-flight
-        if (this.renderer.layoutPool.has(nextLayoutId)) {
-          log.debug(`Layout ${nextLayoutId} already in preload pool`);
-          return;
-        }
+        // Skip if preload in-flight
         if ((this.renderer as any)._preloadingLayoutId === nextLayoutId) {
           log.debug(`Layout ${nextLayoutId} preload already in-flight`);
           return;
@@ -2140,6 +2162,10 @@ class PwaPlayer {
         }
 
         const xlfXml = await xlfBlob.text();
+        if (this.renderer.hasPreloadedLayout(nextLayoutId, xlfXml)) {
+          log.debug(`Layout ${nextLayoutId} already in preload pool`);
+          return;
+        }
         const doc = new DOMParser().parseFromString(xlfXml, 'text/xml');
 
         // Check if all required media is cached
@@ -2237,11 +2263,13 @@ class PwaPlayer {
    * Prepare and render layout (Platform-specific logic)
    */
   private async prepareLayout(layoutId: number) {
-    // Same layout replay — use renderer's built-in replay path which
-    // re-emits layoutStart, restarts timer and widget cycling.
+    // Same layout replay — show its new version if the CMS sent one, or use
+    // the renderer's built-in replay path which re-emits layoutStart,
+    // restarts timer and widget cycling.
     if (this.renderer.getCurrentLayoutId() === layoutId) {
       log.debug(`Layout ${layoutId} replay`);
       this.core.clearPreparingLayout();
+      if (await this.layoutRenewal.renew(layoutId)) return;
       // Renderer's same-layout replay path reuses existing DOM — XLF not re-parsed
       await this.renderer.renderLayout('', layoutId);
       return;
@@ -2291,7 +2319,7 @@ class PwaPlayer {
       }
 
       // Fetch widget HTML (skip if already preloaded — was fetched during preload)
-      if (!this.renderer.hasPreloadedLayout(layoutId)) {
+      if (!this.renderer.hasPreloadedLayout(layoutId, xlfXml)) {
         await this.fetchWidgetHtml(xlfDoc, layoutId);
       }
 

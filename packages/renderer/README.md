@@ -86,7 +86,7 @@ await renderer.renderLayout(xlfXmlContent, 42);
 // At 75% of current layout duration, renderer emits:
 renderer.on('request-next-layout-preload', async () => {
   const nextLayout = await getNextLayoutFromSchedule();
-  if (nextLayout && !renderer.hasPreloadedLayout(nextLayout.id)) {
+  if (nextLayout && !renderer.hasPreloadedLayout(nextLayout.id, nextLayout.xlf)) {
     await renderer.preloadLayout(nextLayout.xlf, nextLayout.id);
   }
 });
@@ -218,7 +218,7 @@ renderer.previousWidget('region-id');
 | Event | Args | Description |
 |-------|------|-------------|
 | `layoutStart` | `(layoutId, layout)` | Layout DOM built and playback started |
-| `layoutEnd` | `(layoutId)` | Layout duration expired |
+| `layoutEnd` | `(layoutId, { replaced }?)` | Layout duration expired. `replaced` is true when a new version of the same layout takes its place |
 | `layoutDurationUpdated` | `(layoutId, newDuration)` | Video metadata revealed actual duration |
 | `widgetStart` | `({ widgetId, regionId, layoutId, type, duration, enableStat })` | Widget now visible |
 | `widgetEnd` | `({ widgetId, regionId, layoutId, type, enableStat })` | Widget hidden/cycled |
@@ -250,9 +250,10 @@ new RendererLite(config, container, options?)
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `renderLayout(xlfXml, layoutId)` | Promise | Parse, build, and start layout. Instant swap if preloaded. |
+| `renderLayout(xlfXml, layoutId)` | Promise | Parse, build, and start layout. Instant swap if preloaded. A layout that is playing starts again, or changes to the new version if the XLF is another one. |
+| `isLayoutChanged(layoutId, xlfXml)` | boolean | Is this XLF a new version of the layout that is playing? |
 | `preloadLayout(xlfXml, layoutId)` | Promise<bool> | Pre-build layout as hidden warm entry |
-| `hasPreloadedLayout(layoutId)` | boolean | Check if layout is in preload pool |
+| `hasPreloadedLayout(layoutId, xlfXml?)` | boolean | Check if layout (in this version) is in preload pool |
 | `renderOverlay(xlfXml, layoutId, priority)` | Promise | Render overlay on top |
 | `stopCurrentLayout()` | void | Stop main layout |
 | `stopOverlay(layoutId)` | void | Stop and remove overlay |
