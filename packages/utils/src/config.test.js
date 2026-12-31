@@ -759,6 +759,50 @@ describe('Config', () => {
     });
   });
 
+  describe('a CMS address that ends in a slash', () => {
+    const stored = {
+      cmsUrl: 'https://cms1.com/',
+      cmsKey: 'key1',
+      displayName: 'Display on CMS1',
+      hardwareKey: 'pwa-existinghardwarekey1234567',
+      xmrChannel: '12345678-1234-4567-8901-234567890abc',
+    };
+
+    it('that is stored already loses it, and the player stays the same display', () => {
+      seedConfig(mockLocalStorage, stored);
+      config = new Config();
+      expect(config.cmsUrl).toBe('https://cms1.com');
+      expect(config.data).toMatchObject({ ...stored, cmsUrl: 'https://cms1.com' });
+      expect(config.activeCmsId).toBe(computeCmsId(stored.cmsUrl));
+    });
+
+    it('loses it when it is set', () => {
+      seedConfig(mockLocalStorage, stored);
+      config = new Config();
+      config.cmsUrl = 'https://cms2.com/xibo//';
+      expect(config.cmsUrl).toBe('https://cms2.com/xibo');
+      expect(new Config().cmsUrl).toBe('https://cms2.com/xibo');
+    });
+
+    it('loses it when the player switches to it, new or known', () => {
+      seedConfig(mockLocalStorage, stored);
+      config = new Config();
+      config.switchCms('https://cms2.com/');
+      expect(config.cmsUrl).toBe('https://cms2.com');
+      mockLocalStorage.setItem(`xibo_cms:${computeCmsId('https://cms1.com')}`, JSON.stringify({ cmsUrl: 'https://cms1.com/', cmsKey: 'key1' }));
+      expect(config.switchCms('https://cms1.com/').isNew).toBe(false);
+      expect(config.cmsUrl).toBe('https://cms1.com');
+      expect(config.cmsKey).toBe('key1');
+    });
+
+    it('loses it when it comes from the environment', () => {
+      process.env.CMS_URL = 'https://env.com/';
+      config = new Config();
+      delete process.env.CMS_URL;
+      expect(config.cmsUrl).toBe('https://env.com');
+    });
+  });
+
   describe('Environment variable precedence', () => {
     it('should override localStorage when CMS_URL env var is set', () => {
       seedConfig(mockLocalStorage, {

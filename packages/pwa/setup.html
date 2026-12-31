@@ -475,7 +475,7 @@
       // If CMS URL changed, wipe all cached content (media, layouts, widgets
       // from the old CMS are useless) and the SW's cached index.html (which
       // may have a stale config injection script).
-      const newUrl = document.getElementById('cms-url').value.trim().replace(/\/$/, '');
+      const newUrl = document.getElementById('cms-url').value.trim().replace(/\/+$/, '');
       if (newUrl !== previousCmsUrl) {
         console.log('[Setup] CMS URL changed — wiping cached content');
         const cacheNames = await caches.keys();
@@ -645,7 +645,7 @@
       e.preventDefault();
       hideError();
 
-      const cmsUrl = document.getElementById('cms-url').value.trim().replace(/\/$/, '');
+      const cmsUrl = document.getElementById('cms-url').value.trim().replace(/\/+$/, '');
       const cmsKey = document.getElementById('cms-key').value.trim();
       const displayName = document.getElementById('display-name').value.trim();
 
