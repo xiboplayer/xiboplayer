@@ -11,7 +11,7 @@
 import { buffer } from 'stream/consumers';
 import { pipeline } from 'stream/promises';
 import zlib from 'zlib';
-import { withoutTrailingSlashes } from '@xiboplayer/utils';
+import { chunkPieces, withoutTrailingSlashes } from '@xiboplayer/utils';
 
 const END_SIZE = 22;
 const MAX_COMMENT = 0xffff;
@@ -28,13 +28,10 @@ async function* readRange(store, key, { chunkSize }, start, end) {
     yield* store.getReadStream(key, { start, end });
     return;
   }
-  for (let at = start; at <= end;) {
-    const chunk = Math.floor(at / chunkSize);
-    const last = Math.min(end, (chunk + 1) * chunkSize - 1);
-    const stream = store.getChunkReadStream(key, chunk, { start: at % chunkSize, end: last % chunkSize });
+  for (const { chunk, ...bytes } of chunkPieces(start, end, chunkSize)) {
+    const stream = store.getChunkReadStream(key, chunk, bytes);
     if (!stream) throw new Error('A part of the package was deleted');
     yield* stream;
-    at = last + 1;
   }
 }
 
