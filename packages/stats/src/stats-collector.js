@@ -20,6 +20,12 @@ const DB_BASE = 'xibo-player-stats';
 const DB_VERSION = 1;
 const STATS_STORE = 'stats';
 
+/** Record with the plays that are running. It has no 'submitted': it is never sent. */
+const RUNNING_ID = 'running';
+
+/** How often the running plays are saved: a killed player loses at most this much of them */
+const SAVE_RUNNING_MS = 5000;
+
 /**
  * Stats collector for proof of play tracking
  *
@@ -79,6 +85,9 @@ export class StatsCollector {
         indexKey: 'submitted',
       });
       log.info('Stats database initialized');
+
+      await this._endInterrupted().catch((err) => log.error('Failed to save interrupted plays:', err));
+      setInterval(() => this._saveRunning(), SAVE_RUNNING_MS);
 
       // Drop any backlog beyond the limit left by earlier runs (in the
       // background, so a large backlog does not delay startup)
@@ -494,7 +503,7 @@ export class StatsCollector {
       const request = store.getAll();
 
       request.onsuccess = () => {
-        resolve(request.result);
+        resolve(request.result.filter(stat => stat.id !== RUNNING_ID));
       };
 
       request.onerror = () => {
@@ -565,6 +574,10 @@ export class StatsCollector {
       try {
         const store = transaction.objectStore(STATS_STORE);
         for (const stat of stats) store.add(stat);
+        // In the same transaction, so that a play is either running or ended
+        const plays = [...this.inProgressStats.values()];
+        if (plays.length > 0) store.put({ id: RUNNING_ID, seen: new Date(), plays });
+        else store.delete(RUNNING_ID);
         transaction.commit(); // Now: the page may be closing
       } catch (error) {
         reject(error);
@@ -645,6 +658,11 @@ export class StatsCollector {
     for (const part of parts) {
       if (position) part.engagements = [{ tag: `LOCATION:${position}`, duration: part.duration, count: 1 }];
     }
+    await this._saveWithUnsaved(parts);
+  }
+
+  /** @private */
+  async _saveWithUnsaved(parts = []) {
     const stats = [...this._unsaved, ...parts];
     this._unsaved = [];
     try {
@@ -653,6 +671,32 @@ export class StatsCollector {
       this._unsaved = [...stats, ...this._unsaved].slice(-MAX_UNSAVED);
       throw error;
     }
+  }
+
+  /** Save the running plays, and the ended ones that could not be written yet */
+  _saveRunning() {
+    if (this.inProgressStats.size === 0 && this._unsaved.length === 0) return;
+    this._saveWithUnsaved().catch((err) => log.debug('Running plays not saved:', err));
+  }
+
+  /**
+   * End the plays that were running when the player was killed or lost its
+   * power, at the last time they were seen.
+   * @private
+   */
+  async _endInterrupted() {
+    const record = await new Promise((resolve, reject) => {
+      const request = this.db.transaction([STATS_STORE], 'readonly').objectStore(STATS_STORE).get(RUNNING_ID);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (!record) return;
+
+    log.info(`Saving ${record.plays.length} plays that were interrupted at ${formatDateTime(record.seen)}`);
+    await this._saveWithUnsaved(record.plays.flatMap((stat) => {
+      const end = new Date(Math.max(stat.start, record.seen));
+      return this._splitAtHourBoundaries({ ...stat, end, duration: Math.floor((end - stat.start) / 1000) });
+    }));
   }
 
   /**
