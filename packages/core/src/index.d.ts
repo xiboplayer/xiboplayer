@@ -52,6 +52,8 @@ export class PlayerCore {
   setCurrentLayout(layoutId: number): void;
   clearCurrentLayout(): void;
   clearPreparingLayout(): void;
+  layoutNotReady(layoutId: number, playing: boolean): void;
+  isPushedLayout(layoutId: number): boolean;
   getCurrentLayoutId(): number | null;
   getLayoutDuration(layoutId: number | string): number | undefined;
   getPendingLayouts(): number[];

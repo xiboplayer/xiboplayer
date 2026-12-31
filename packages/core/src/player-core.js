@@ -87,6 +87,7 @@ const EXECUTED_COMMAND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const OVERLAY_CHECK_MS = 10 * 1000;
 // Wait between collections while the CMS has not given an interval yet
 const FIRST_COLLECTION_RETRY_MS = 60 * 1000;
+const NOT_READY_RETRY_MS = 10 * 1000; // no layout is ready: try them all again
 // Longest wait for the next command, so a corrected clock is noticed
 const MAX_COMMAND_WAIT_MS = 60 * 60 * 1000;
 
@@ -199,8 +200,10 @@ export class PlayerCore extends EventEmitter {
     this._lastTimeline = null;
 
     // Layout override state (for changeLayout/overlayLayout via XMR → revertToSchedule)
-    this._layoutOverride = null; // { layoutId, type: 'change'|'overlay' }
+    this._layoutOverride = null; // { layoutId, type: 'change'|'overlay', waiting: not ready, the schedule goes on }
     this._autoRevertTimer = null;
+    this._notReady = new Set(); // layouts found not ready since a layout last started
+    this._notReadyTimer = null;
     this._lastOverlays = '[]'; // scheduled overlays last announced, as JSON
     this._overlayTimer = null;
     this._lastRequiredFiles = []; // Track files for MediaInventory
@@ -491,7 +494,7 @@ export class PlayerCore extends EventEmitter {
         // Guard with _preparingLayoutId to prevent a second _evaluateAndSwitchLayout
         // call (e.g. offline-restore then online-collect) from popping another layout
         // before the async prepareAndRenderLayout completes.
-        const next = this.getNextLayout();
+        const next = this._nextLayoutToTry();
         if (next) {
           this._preparingLayoutId = next.layoutId;
           log.info(`${prefix}switching to layout ${next.layoutId}`);
@@ -992,9 +995,53 @@ export class PlayerCore extends EventEmitter {
     this._preparingLayoutId = null;
   }
 
+  /** Was this layout pushed to the screen in place of the schedule (XMR changeLayout)? */
+  isPushedLayout(layoutId) {
+    return this._layoutOverride?.type === 'change' && this._layoutOverride.layoutId === layoutId;
+  }
+
+  /**
+   * A layout cannot be shown now, e.g. its files are not here yet: the screen
+   * goes on with the others. Called by the platform layer.
+   * @param {number} layoutId
+   * @param {boolean} playing - A layout is playing: the next one starts at its end
+   */
+  layoutNotReady(layoutId, playing) {
+    if (this.isPushedLayout(layoutId)) this._layoutOverride.waiting = true;
+    if (playing || this._preparingLayoutId || this._notReady.has(layoutId)) return;
+    this._notReady.add(layoutId);
+    this.currentLayoutId = null; // it ended while this one was being prepared
+    this.advanceToNextLayout();
+  }
+
+  /**
+   * The next layout, without those found not ready since a layout last started.
+   * If all of them were, the last one is returned.
+   */
+  _nextLayoutToTry() {
+    const { waiting, layoutId } = this._layoutOverride || {};
+    if (waiting && !this._notReady.has(layoutId)) return { layoutId, layoutFile: `${layoutId}.xlf` };
+
+    let next = this.getNextLayout();
+    if (!next || !this._notReady.has(next.layoutId)) return next;
+
+    const { queue } = this.schedule.getScheduleQueue(this._layoutDurations, this._queueOptions);
+    for (let i = 1; i < queue.length; i++) {
+      next = this.getNextLayout();
+      if (!this._notReady.has(next.layoutId)) return next;
+    }
+
+    const layoutFile = this.schedule.schedule?.default;
+    return layoutFile ? { layoutId: parseLayoutFile(layoutFile), layoutFile } : next;
+  }
+
   setCurrentLayout(layoutId) {
     this.currentLayoutId = layoutId;
     this._preparingLayoutId = null;
+    this._notReady.clear();
+    clearTimeout(this._notReadyTimer);
+    this._notReadyTimer = null;
+    if (this._layoutOverride?.type === 'change') this._layoutOverride.waiting = !this.isPushedLayout(layoutId);
     this._lastLayoutChangeTime = new Date().toISOString();
     this._statusCode = 1; // Running
     this.pendingLayouts.delete(layoutId);
@@ -1113,12 +1160,22 @@ export class PlayerCore extends EventEmitter {
   advanceToNextLayout() {
     // Don't cycle while another layout replaces the schedule (XMR changeLayout).
     // An overlay is shown on top: the schedule goes on underneath.
-    if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
+    if (this._layoutOverride && this._layoutOverride.type !== 'overlay' && !this._layoutOverride.waiting) {
       log.info('Layout override active, not advancing schedule');
       return;
     }
 
-    const next = this.getNextLayout();
+    const next = this._nextLayoutToTry();
+
+    if (next && this._notReady.has(next.layoutId)) {
+      log.info('No layout is ready yet');
+      this._notReadyTimer ??= setTimeout(() => {
+        this._notReadyTimer = null;
+        this._notReady.clear();
+        if (!this.currentLayoutId && !this._preparingLayoutId) this.advanceToNextLayout();
+      }, NOT_READY_RETRY_MS);
+      return;
+    }
 
     // ── Never-stop guarantee ────────────────────────────────────────
     if (!next) {
@@ -1247,6 +1304,7 @@ export class PlayerCore extends EventEmitter {
 
       if (isLayoutFile || isRequiredMedia) {
         log.debug(`${fileType} ${fileId} was needed by pending layout ${layoutId}, checking if ready...`);
+        this._notReady.delete(layoutId);
         this.emit(E.CHECK_PENDING_LAYOUT, layoutId, requiredFiles);
       }
     }
@@ -1535,6 +1593,7 @@ export class PlayerCore extends EventEmitter {
     const changeMode = options?.changeMode || 'replace';
     this._layoutOverride = { layoutId: id, type: 'change', duration, changeMode };
     this.currentLayoutId = null; // Force re-render
+    this._preparingLayoutId = id;
     this.emit(E.LAYOUT_PREPARE_REQUEST, id);
     this._scheduleAutoRevert(id, duration, 'Layout override');
   }
@@ -2141,6 +2200,7 @@ export class PlayerCore extends EventEmitter {
     clearTimeout(this._firstCollectionTimer);
     clearInterval(this._overlayTimer);
     clearTimeout(this._autoRevertTimer);
+    clearTimeout(this._notReadyTimer);
     clearTimeout(this._commandTimer);
     this._commandTimer = null;
     for (const timer of this._criteriaTimers) clearTimeout(timer);

@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2024-2026 Pau Aliagas <linuxnow@gmail.com>
+/**
+ * Tests for the rotation: the screen goes on with the layouts that are ready
+ * while others wait for their files or fail to load
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { PLAYER_API } from '@xiboplayer/utils';
+import { scheduleManager } from '@xiboplayer/schedule';
+
+const fake = vi.hoisted(() => ({
+  files: new Map<string, string>(), // what the content store holds
+  schedule: {} as any,
+  checkSchedule: 1,
+  slow: 0, // seconds to read a file
+}));
+
+vi.mock('@xiboplayer/cache', async (original) => ({
+  ...await original<any>(),
+  StoreClient: class {
+    async has(type: string, id: string) { return fake.files.has(`${type}/${id}`); }
+    async get(type: string, id: string) {
+      if (fake.slow) await new Promise((resolve) => setTimeout(resolve, fake.slow * 1000));
+      const text = fake.files.get(`${type}/${id}`);
+      if (text === 'unreadable') throw new Error('Store error');
+      return text === undefined ? null : { text: async () => text };
+    }
+    async put() { return true; }
+    async list() { return []; }
+    async remove() { return {}; }
+    async downloadState() { return null; }
+  },
+  DownloadManager: class {
+    prioritizeLayoutFiles() {}
+    setMaxFiles() {}
+    getTask() { return null; }
+    getProgress() { return {}; }
+    removeCompleted() {}
+    enqueueOrderedTasks() {}
+    createTaskBuilder() { return { addFile() {}, build: async () => [] }; }
+    clear() {}
+  },
+}));
+
+vi.mock('@xiboplayer/xmds', async (original) => ({
+  ...await original<any>(),
+  ProtocolDetector: class {
+    async detect() {
+      const cms: any = {
+        registerDisplay: async () => ({ code: 'READY', settings: {}, checkRf: 'rf', checkSchedule: String(fake.checkSchedule) }),
+        requiredFiles: async () => ({ files: [], purge: [] }),
+        schedule: async () => structuredClone(fake.schedule),
+      };
+      return {
+        protocol: 'rest',
+        client: new Proxy(cms, { get: (target, name) => target[name] ?? (name === 'then' ? undefined : async () => null) }),
+      };
+    }
+  },
+}));
+
+const store = PLAYER_API.slice(1);
+
+/** The files of a layout arrive: its description, its picture or both */
+function arrive(layoutId: number, what: 'layout' | 'picture' | 'both' = 'both', duration = 10) {
+  if (what !== 'picture') {
+    fake.files.set(`${store}/layouts/${layoutId}`, `<layout width="1920" height="1080" duration="${duration}">
+      <region id="1" width="1920" height="1080" top="0" left="0"><media id="${layoutId}1" type="image"
+        render="native" duration="${duration}" useDuration="1" fileId="${layoutId}9"><options/><raw/></media></region></layout>`);
+  }
+  if (what !== 'layout') fake.files.set(`${store}/media/file/${layoutId}9`, 'picture');
+}
+
+const event = (layoutId: number, extra = {}) => ({
+  file: `${layoutId}.xlf`, id: layoutId, scheduleid: layoutId, priority: 0,
+  fromdt: '2026-01-01 00:00:00', todt: '2036-01-01 00:00:00', ...extra,
+});
+
+describe('Rotation', () => {
+  let player: any;
+  let shown: number[]; // the layouts in the order in which they started
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    // The player starts when the page is loaded: not in this test
+    vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading');
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1920);
+    document.body.innerHTML = '<div id="player-container"></div>';
+    fake.files.clear();
+    fake.slow = 0;
+    (scheduleManager as any)._queuePosition = 0; // the same for all players
+    shown = [];
+  });
+
+  afterEach(() => {
+    player?.cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** Start the player with these layouts in the schedule, or with the schedule as it is */
+  async function start(...layouts: Array<number | object>) {
+    if (layouts.length > 0) schedule(...layouts);
+    const { PwaPlayer } = await import('./main.js') as any;
+    player = new PwaPlayer();
+    const setup = player.setupRendererEventHandlers.bind(player);
+    vi.spyOn(player, 'setupRendererEventHandlers').mockImplementation(() => {
+      setup();
+      player.renderer.on('layoutStart', (layoutId: number) => shown.push(layoutId));
+    });
+    let started = false;
+    player.init().then(() => { started = true; });
+    while (!started) await vi.advanceTimersByTimeAsync(1);
+    await seconds(1);
+  }
+
+  function schedule(...layouts: Array<number | object>) {
+    fake.schedule = {
+      default: null, campaigns: [], overlays: [],
+      layouts: layouts.map(layout => typeof layout === 'number' ? event(layout) : layout),
+    };
+    fake.checkSchedule++;
+  }
+
+  const seconds = (count: number) => vi.advanceTimersByTimeAsync(count * 1000);
+
+  /** The layouts that started since the last call */
+  const started = () => shown.splice(0);
+
+  it('goes on while the picture of another layout is not here', async () => {
+    arrive(1); arrive(2, 'layout'); arrive(3);
+    await start(1, 2, 3);
+    await seconds(40);
+    expect(started()).toEqual([1, 3, 1, 3, 1]);
+
+    arrive(2, 'picture');
+    player.notifyFileCached('29', 'media');
+    await seconds(30);
+    expect(started()).toEqual([2, 3, 1]);
+  });
+
+  it('goes on while the description of another layout is not here', async () => {
+    arrive(1); arrive(3);
+    await start(1, 2, 3);
+    await seconds(30);
+    expect(started()).toEqual([1, 3, 1, 3]);
+  });
+
+  it('plays the only layout that is ready again and again', async () => {
+    arrive(1); arrive(2, 'layout');
+    await start(1, 2);
+    await seconds(30);
+    expect(started()).toEqual([1, 1, 1, 1]);
+  });
+
+  it('starts with a layout that is ready when the first one is not', async () => {
+    arrive(2, 'layout'); arrive(3);
+    await start(2, 3);
+    expect(started()).toEqual([3]);
+  });
+
+  it('shows the only layout of the schedule as soon as it is here', async () => {
+    await start(2);
+    await seconds(30);
+    expect(started()).toEqual([]);
+
+    arrive(2, 'layout');
+    player.notifyFileCached('2', 'layout');
+    await seconds(1);
+    arrive(2, 'picture');
+    player.notifyFileCached('29', 'media');
+    await seconds(1);
+    expect(started()).toEqual([2]);
+    await seconds(10);
+    expect(started()).toEqual([2]);
+  });
+
+  it('shows a layout that is found a moment after the notice', async () => {
+    await start(2);
+    player.notifyFileCached('2', 'layout');
+    player.notifyFileCached('2', 'layout');
+    await seconds(0.2);
+    arrive(2);
+    await seconds(1);
+    expect(started()).toEqual([2]);
+  });
+
+  it('starts a layout once when two of its files arrive together', async () => {
+    await start(2);
+    arrive(2);
+    player.notifyFileCached('2', 'layout');
+    player.notifyFileCached('2', 'layout');
+    await seconds(5);
+    expect(started()).toEqual([2]);
+  });
+
+  it('finds a layout that is ready without a notice', async () => {
+    arrive(2, 'layout');
+    await start(2);
+    arrive(2, 'picture');
+    await seconds(10);
+    expect(started()).toEqual([2]);
+  });
+
+  it('does not cut the layout that plays when another one arrives', async () => {
+    arrive(1); arrive(2, 'layout');
+    await start(1, 2);
+    await seconds(10);
+    expect(started()).toEqual([1, 1]);
+
+    arrive(2, 'picture');
+    player.notifyFileCached('29', 'media');
+    await seconds(5);
+    expect(started()).toEqual([]);
+    await seconds(5);
+    expect(started()).toEqual([2]);
+  });
+
+  it('follows a new schedule while a layout is not here', async () => {
+    arrive(1); arrive(2, 'layout'); arrive(3); arrive(4, 'layout');
+    await start(1, 2);
+    await seconds(10);
+    expect(started()).toEqual([1, 1]);
+
+    schedule(4, 3);
+    await player.core.collect();
+    await seconds(21);
+    expect(started()).toEqual([3, 3, 3]);
+
+    arrive(2, 'picture'); // not in the schedule any more
+    player.notifyFileCached('29', 'media');
+    await seconds(20);
+    expect(started()).toEqual([3, 3]);
+  });
+
+  it('shows the default layout while no layout of the schedule is here', async () => {
+    arrive(2, 'layout'); arrive(5);
+    schedule(2);
+    fake.schedule.default = '5.xlf';
+    await start();
+    await seconds(20);
+    expect(started()).toEqual([5, 5, 5]);
+
+    arrive(2, 'picture');
+    player.notifyFileCached('29', 'media');
+    await seconds(10);
+    expect(started()).toEqual([2]);
+  });
+
+  it('goes on while the files of a pushed layout are not here', async () => {
+    arrive(1); arrive(3);
+    await start(1, 3);
+    player.core.changeLayout('7', { duration: 600 });
+    await seconds(30);
+    expect(started()).toEqual([1, 3, 1, 3]);
+
+    arrive(7);
+    player.notifyFileCached('7', 'layout');
+    await seconds(1);
+    expect(started()).toEqual([7]);
+  });
+
+  it('goes on while an overlay is not here', async () => {
+    arrive(1); arrive(3);
+    schedule(1, 3);
+    fake.schedule.overlays = [event(8)];
+    await start();
+    await seconds(20);
+    expect(started()).toEqual([1, 3, 1]);
+  });
+
+  it('goes on under a pushed overlay', async () => {
+    arrive(1); arrive(3); arrive(8);
+    await start(1, 3);
+    player.core.overlayLayout('8', { duration: 600 });
+    await seconds(20);
+    expect(started()).toEqual([1, 3, 1]);
+  });
+
+  it('goes on when the layout that plays ends while another one is being prepared', async () => {
+    arrive(1); arrive(2, 'layout'); arrive(3);
+    await start(1, 2, 3);
+    await seconds(8);
+    expect(started()).toEqual([1]);
+
+    fake.slow = 5;
+    player.core.emit('check-pending-layout', 2);
+    await seconds(3);
+    fake.slow = 0;
+    await seconds(5);
+    expect(started()).toEqual([3]);
+  });
+
+  it('goes on while a layout with a share of the time is not here', async () => {
+    arrive(1); arrive(2, 'layout'); arrive(3);
+    await start(1, 3, event(2, { shareOfVoice: 1800 }));
+    await seconds(60);
+    const layouts = started();
+    expect(layouts).toHaveLength(7);
+    expect(layouts).not.toContain(2);
+  });
+});
