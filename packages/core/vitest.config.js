@@ -4,6 +4,9 @@ export default defineConfig({
   test: {
     // Environment
     environment: 'jsdom', // Browser-like environment
+    environmentOptions: {
+      jsdom: { url: 'https://cms.example.com' } // as in the root: on localhost the player uses its proxy
+    },
 
     // Share the monorepo root setup (fake-indexeddb/auto, fetch stub,
     // jsdom polyfills) so `pnpm --filter @xiboplayer/core test` works
