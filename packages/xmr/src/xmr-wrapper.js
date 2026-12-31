@@ -309,24 +309,4 @@ export class XmrWrapper {
   isConnected() {
     return this.connected;
   }
-
-  /**
-   * Send a message to CMS (if needed for future features)
-   * @param {string} action - Action name
-   * @param {Object} data - Data payload
-   */
-  async send(action, data) {
-    if (!this.connected || !this.xmr) {
-      log.warn('Cannot send - not connected');
-      return false;
-    }
-
-    try {
-      await this.xmr.send(action, data);
-      return true;
-    } catch (error) {
-      log.error('Error sending:', error);
-      return false;
-    }
-  }
 }

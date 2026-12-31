@@ -23,6 +23,7 @@ export class ScheduleManager {
     this._criteriaValues = new Map(); // metric → { value, expires }, pushed by the CMS
     this.playerLocation = null; // { latitude, longitude } from Geolocation API
     this._layoutMetadata = new Map(); // layoutFile → { syncEvent, shareOfVoice, ... }
+    this._lastSyncEvents = new Map(); // layoutId → the last of its synchronised events that played
 
     // Pre-calculated schedule queue (LCM-based deterministic timeline)
     this._scheduleQueue = null;      // { queue: [{layoutId, duration}], periodSeconds }
@@ -302,6 +303,8 @@ export class ScheduleManager {
           priority: layout.priority || 0,
           maxPlaysPerHour: layout.maxPlaysPerHour || 0,
           duration: layout.duration || 0,
+          scheduleid: layout.scheduleid,
+          syncEvent: layout.syncEvent || false,
         });
       }
     }
@@ -600,6 +603,35 @@ export class ScheduleManager {
   isSyncEvent(layoutFile) {
     const meta = this._layoutMetadata.get(layoutFile);
     return meta?.syncEvent === true;
+  }
+
+  /**
+   * Get the id of the synchronised event that a layout is about to play for.
+   * If several events have the layout, each play is for the next of them.
+   * @param {string|number} layoutId
+   * @returns {string|number|undefined} undefined if no such event is active
+   */
+  nextSyncEventId(layoutId) {
+    const id = parseLayoutFile(layoutId);
+    const events = this.getAllLayoutsAtTime(new Date())
+      .filter(event => event.syncEvent && parseLayoutFile(event.file) === id);
+    const priority = Math.max(...events.map(event => event.priority));
+    const ids = events.filter(event => event.priority === priority).map(event => event.scheduleid);
+    const next = ids[(ids.indexOf(this._lastSyncEvents.get(id)) + 1) % ids.length];
+    this._lastSyncEvents.set(id, next);
+    return next;
+  }
+
+  /**
+   * Get the layout that this display has in a synchronised event. The lead says
+   * when the event is active: the clock of this display may differ a little.
+   * @param {string|number} [scheduleId]
+   * @returns {string|undefined} undefined if this display does not have the event
+   */
+  getSyncLayout(scheduleId) {
+    if (scheduleId === undefined || scheduleId === null) return undefined;
+    const event = this.schedule?.layouts?.find(layout => layout.syncEvent && String(layout.scheduleid) === String(scheduleId));
+    return event && String(parseLayoutFile(event.file || event.id));
   }
 
   /**

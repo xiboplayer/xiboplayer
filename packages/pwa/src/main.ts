@@ -115,6 +115,7 @@ export class PwaPlayer {
   private _wakeLock: any = null; // Screen Wake Lock sentinel
   private syncManager: any = null; // Multi-display sync coordinator
   private _syncGroupDebounceTimer: ReturnType<typeof setTimeout> | null = null; // #236 tag→group bridge
+  private _syncChange: { leadLayoutId: string; layoutId: number } | null = null; // The lead waits until this layout is ready
   private _pendingSyncGroup: string | null = null; // Latest group observed on a layout while debouncing
   private _currentLayoutEnableStat: boolean = true; // enableStat from current layout XLF
   private _probeTimer: any = null; // Debounce timer for duration probing
@@ -1055,6 +1056,13 @@ export class PwaPlayer {
     }, 2000);
   }
 
+  /** The layout is ready: tell the lead if it waits for it. The lead knows it by the id of its own layout. */
+  private reportReadyToLead(layoutId: number) {
+    if (this._syncChange?.layoutId !== layoutId) return;
+    this.syncManager?.reportReady(this._syncChange.leadLayoutId);
+    this._syncChange = null;
+  }
+
   /**
    * Setup multi-display sync event handlers.
    * Handles SYNC_CONFIG and offline sync fallback via OFFLINE_MODE.
@@ -1130,27 +1138,26 @@ export class PwaPlayer {
         syncConfig.syncToken = config.cmsKey;
       }
 
+      // Wall mode: the layout of this display, from the map or from its own schedule
+      const ownLayout = (layoutId: string, scheduleId?: string | number) => {
+        const layoutMap = syncConfig.layoutMap || config.data?.sync?.layoutMap;
+        return parseInt(String(layoutMap?.[layoutId] ?? scheduleManager.getSyncLayout(scheduleId) ?? layoutId), 10);
+      };
+
       this.syncManager = new SyncManager({
         displayId: config.hardwareKey,
         syncConfig,
-        onLayoutChange: async (layoutId: string) => {
-          // Wall mode: map lead's layout to this display's position-specific layout
-          const layoutMap = syncConfig.layoutMap || config.sync?.layoutMap;
-          const mappedId = layoutMap?.[layoutId] ?? layoutId;
-          if (mappedId !== layoutId) {
-            log.info(`[Sync] Wall mode: lead layout ${layoutId} → local layout ${mappedId}`);
-          }
+        onLayoutChange: async (leadLayoutId: string, _showAt: number, scheduleId?: string | number) => {
+          const layoutId = ownLayout(leadLayoutId, scheduleId);
           // Follower: preload layout hidden, show comes from onLayoutShow
-          log.info(`[Sync] Preparing layout ${mappedId} (waiting for show signal)`);
-          await this.prepareLayout(parseInt(String(mappedId), 10));
-          // Report ready to lead (use lead's layoutId so lead can track readiness)
-          this.syncManager?.reportReady(layoutId);
+          log.info(`[Sync] Preparing layout ${layoutId} for lead layout ${leadLayoutId} (waiting for show signal)`);
+          this._syncChange = { leadLayoutId, layoutId };
+          // If its files are not here yet, prepareLayout reports it once they are
+          if (await this.prepareLayout(layoutId)) this.reportReadyToLead(layoutId);
         },
-        onLayoutShow: (layoutId: string) => {
-          // Map lead's layout ID to this display's layout (wall mode)
-          const layoutMap = syncConfig.layoutMap || config.sync?.layoutMap;
-          const mappedId = layoutMap?.[layoutId] ?? layoutId;
-          const numericId = parseInt(String(mappedId), 10);
+        onLayoutShow: (layoutId: string, scheduleId?: string | number) => {
+          this._syncChange = null;
+          const numericId = ownLayout(layoutId, scheduleId);
 
           // Compute choreography stagger delay (0 if no choreography configured)
           const choreo = syncConfig.choreography || 'simultaneous';
@@ -2467,7 +2474,8 @@ export class PwaPlayer {
         }
       }
 
-      if (!ready) this.core.layoutNotReady(layoutId, this.renderer.isLayoutPlaying());
+      if (ready) this.reportReadyToLead(layoutId);
+      else this.core.layoutNotReady(layoutId, this.renderer.isLayoutPlaying());
     }
     return ready;
   }

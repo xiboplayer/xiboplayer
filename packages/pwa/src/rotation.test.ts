@@ -408,6 +408,133 @@ describe('Rotation', () => {
     expect(player.core.isLayoutOverridden()).toBe(false);
   });
 
+  describe('a layout pushed with change mode `queue`', () => {
+    const push = (layoutId: number, options = {}) => player.core.changeLayout(String(layoutId), options);
+    const queue = (layoutId: number, options = {}) => push(layoutId, { changeMode: 'queue', ...options });
+
+    beforeEach(async () => {
+      for (const id of [1, 3, 7, 8, 9]) arrive(id);
+      await start(1, 3);
+      expect(started()).toEqual([1]);
+    });
+
+    it('starts at once while the schedule plays', async () => {
+      queue(7);
+      await seconds(1);
+      expect(started()).toEqual([7]);
+    });
+
+    it('waits for the end of the pushed layout that plays, and of those before it', async () => {
+      queue(7);
+      queue(8);
+      await seconds(5);
+      queue(9);
+      await seconds(4);
+      expect(started()).toEqual([7]);
+      await seconds(40);
+      expect(started()).toEqual([8, 9, 3, 1]);
+      expect(player.core.isLayoutOverridden()).toBe(false);
+    });
+
+    it('takes turns with a pushed layout that has a duration', async () => {
+      push(7, { duration: 45 });
+      queue(8);
+      queue(9, { duration: 45 });
+      await seconds(44);
+      expect(started()).toEqual([7, 8, 9, 7, 9]);
+      await seconds(20); // the time of 7 is over, 9 started 20 seconds later
+      expect(started()).toEqual([9, 9]);
+      await seconds(20);
+      expect(started()).toEqual([1, 3]);
+    });
+
+    it('starts when the time of the pushed layout that plays is over', async () => {
+      push(7, { duration: 5 });
+      queue(8);
+      await seconds(6);
+      expect(started()).toEqual([7, 8]);
+      await seconds(10);
+      expect(started()).toEqual([3]);
+    });
+
+    it('is dropped by a layout pushed with `replace`', async () => {
+      push(7);
+      queue(8);
+      await seconds(5);
+      push(9, { changeMode: 'replace' });
+      await seconds(18);
+      expect(started()).toEqual([7, 9, 3]);
+    });
+
+    it('is dropped by a return to the schedule', async () => {
+      push(7);
+      queue(8);
+      await seconds(5);
+      player.core.revertToSchedule();
+      await seconds(25);
+      expect(started()).toEqual([7, 1, 3, 1]);
+    });
+
+    it('lets the others play while its files are not here', async () => {
+      fake.files.delete(`${store}/media/file/89`);
+      push(7);
+      queue(8);
+      queue(9);
+      await seconds(35);
+      expect(started()).toEqual([7, 9, 3, 1]);
+
+      arrive(8);
+      player.notifyFileCached('89', 'media');
+      await seconds(2);
+      expect(started()).toEqual([8]);
+      await seconds(10);
+      expect(started()).toEqual([3]);
+    });
+
+    it('keeps the order when the files of several are not here', async () => {
+      fake.files.delete(`${store}/media/file/79`);
+      fake.files.delete(`${store}/media/file/89`);
+      push(7);
+      queue(8);
+      await seconds(12);
+      expect(started()).toEqual([3]);
+      expect(player.core.isLayoutOverridden()).toBe(true);
+
+      arrive(7); arrive(8);
+      player.notifyFileCached('89', 'media');
+      player.notifyFileCached('79', 'media');
+      await seconds(2);
+      expect(started()).toEqual([7]);
+      await seconds(10);
+      expect(started()).toEqual([8]);
+    });
+
+    it('starts at once when the files of the one before it are not here', async () => {
+      fake.files.delete(`${store}/media/file/79`);
+      push(7);
+      await seconds(3);
+      queue(8);
+      await seconds(1);
+      expect(started()).toEqual([8]);
+
+      arrive(7);
+      player.notifyFileCached('79', 'media');
+      await seconds(8);
+      expect(started()).toEqual([]);
+      await seconds(10);
+      expect(started()).toEqual([7]);
+    });
+
+    it.each([[15], [undefined]])('is not lost when a pushed overlay ends (duration %s)', async (duration) => {
+      arrive(9, 'both', 15);
+      push(7);
+      queue(8);
+      player.core.overlayLayout('9', { duration });
+      await seconds(38);
+      expect(started()).toEqual([7, 3, 8, 1]);
+    });
+  });
+
   it('plays a layout pushed without a duration to its end after a new schedule', async () => {
     arrive(1); arrive(3); arrive(4); arrive(7);
     await start(1, 3);

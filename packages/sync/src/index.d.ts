@@ -98,8 +98,8 @@ export class SyncManager {
     displayId: string;
     syncConfig: SyncConfig;
     transport?: SyncTransport;
-    onLayoutChange?: (layoutId: string, showAt: number) => void;
-    onLayoutShow?: (layoutId: string) => void;
+    onLayoutChange?: (layoutId: string, showAt: number, scheduleId?: string | number) => void;
+    onLayoutShow?: (layoutId: string, scheduleId?: string | number) => void;
     onVideoStart?: (layoutId: string, regionId: string) => void;
     onStatsReport?: (followerId: string, statsXml: string, ack: () => void) => void;
     onLogsReport?: (followerId: string, logsXml: string, ack: () => void) => void;
@@ -119,7 +119,7 @@ export class SyncManager {
   start(): void;
   stop(): void;
   setSyncGroup(groupName: string | null): boolean;
-  requestLayoutChange(layoutId: string | number): Promise<void>;
+  requestLayoutChange(layoutId: string | number, scheduleId?: string | number): Promise<void>;
   requestVideoStart(layoutId: string | number, regionId: string): Promise<void>;
   reportReady(layoutId: string | number): void;
   reportStats(statsXml: string): void;

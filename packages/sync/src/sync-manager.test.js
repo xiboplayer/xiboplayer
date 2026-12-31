@@ -183,7 +183,7 @@ describe('SyncManager', () => {
         displayId: 'pwa-lead',
       });
 
-      expect(onLayoutChange).toHaveBeenCalledWith('42', expect.any(Number));
+      expect(onLayoutChange).toHaveBeenCalledWith('42', expect.any(Number), undefined);
     });
 
     it('should report websocket transport type in status when relayUrl set', () => {
@@ -278,7 +278,7 @@ describe('SyncManager', () => {
       await tick();
 
       // Follower should receive layout-change callback
-      expect(onLayoutChange).toHaveBeenCalledWith('100', expect.any(Number));
+      expect(onLayoutChange).toHaveBeenCalledWith('100', expect.any(Number), undefined);
 
       // Simulate follower reporting ready
       follower1.reportReady('100');
@@ -287,6 +287,31 @@ describe('SyncManager', () => {
       // Advance timers for switchDelay
       vi.advanceTimersByTime(100);
       await changePromise;
+    });
+
+    it('should send the schedule event with the change and the show signal', async () => {
+      const onLayoutChange = vi.fn();
+      const followerOnShow = vi.fn();
+      lead = new SyncManager({ displayId: 'pwa-lead', syncConfig: makeSyncConfig(true) });
+      follower1 = new SyncManager({
+        displayId: 'pwa-f1',
+        syncConfig: makeSyncConfig(false),
+        onLayoutChange,
+        onLayoutShow: followerOnShow,
+      });
+      lead.start();
+      follower1.start();
+      await tick();
+
+      const changePromise = lead.requestLayoutChange('100', 7);
+      await tick();
+      expect(onLayoutChange).toHaveBeenCalledWith('100', expect.any(Number), 7);
+
+      follower1.reportReady('100');
+      await tick();
+      vi.advanceTimersByTime(100);
+      await changePromise;
+      expect(followerOnShow).toHaveBeenCalledWith('100', 7);
     });
 
     it('should call onLayoutShow on both lead and follower', async () => {
@@ -323,7 +348,7 @@ describe('SyncManager', () => {
       await changePromise;
 
       expect(leadOnShow).toHaveBeenCalledWith('100');
-      expect(followerOnShow).toHaveBeenCalledWith('100');
+      expect(followerOnShow).toHaveBeenCalledWith('100', undefined);
     });
 
     it('should proceed after timeout if follower is unresponsive', async () => {

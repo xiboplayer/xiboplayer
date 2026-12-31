@@ -84,3 +84,13 @@ export class CmsApiClient {
   put(path: string, body?: any): Promise<any>;
   delete(path: string): Promise<any>;
 }
+
+/**
+ * Where the bytes from start to end of a file are when it is stored in chunks.
+ * All positions are included, those in the file and those in a chunk.
+ */
+export function chunkPieces(
+  start: number,
+  end: number,
+  chunkSize: number
+): Generator<{ chunk: number; start: number; end: number }>;

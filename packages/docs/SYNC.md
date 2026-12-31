@@ -308,7 +308,7 @@ Without these fields, all displays switch simultaneously (no stagger).
 All displays play the **same layout**. Schedule a single layout to the sync group — every display shows identical content, switching in unison.
 
 ### Wall Mode
-Each display plays a **different layout** for its grid position. The CMS assigns position-specific layouts via `layoutMap`. The lead drives timing, followers map the lead's layout ID to their own.
+Each display plays a **different layout** for its grid position. In the synchronised event the CMS gives each display its own layout. The lead drives timing and sends the event ID, followers play the layout that the event has in their own schedule. A `layoutMap` in the local config (lead's layout ID → own layout ID) goes before the schedule.
 
 ## Choreography Effects
 

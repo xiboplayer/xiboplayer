@@ -234,9 +234,10 @@ export class SyncManager {
    * Waits for followers to report ready, then sends show signal.
    *
    * @param {string|number} layoutId - Layout to change to
+   * @param {string|number} [scheduleId] - Schedule event it plays for: each display may have its own layout in it
    * @returns {Promise<void>} Resolves when show signal is sent
    */
-  async requestLayoutChange(layoutId) {
+  async requestLayoutChange(layoutId, scheduleId) {
     if (!this.isLead) {
       this._log.warn('requestLayoutChange called on follower — ignoring');
       return;
@@ -260,6 +261,7 @@ export class SyncManager {
     this._send({
       type: 'layout-change',
       layoutId,
+      scheduleId,
       showAt,
       displayId: this.displayId,
     });
@@ -282,6 +284,7 @@ export class SyncManager {
     this._send({
       type: 'layout-show',
       layoutId,
+      scheduleId,
       displayId: this.displayId,
     });
 
@@ -393,7 +396,7 @@ export class SyncManager {
         // Follower: lead is requesting a layout change
         if (!this.isLead) {
           this._log.info(`Layout change requested: ${msg.layoutId}`);
-          this.onLayoutChange(msg.layoutId, msg.showAt);
+          this.onLayoutChange(msg.layoutId, msg.showAt, msg.scheduleId);
         }
         break;
 
@@ -408,7 +411,7 @@ export class SyncManager {
         // Follower: lead says show now
         if (!this.isLead) {
           this._log.info(`Layout show signal: ${msg.layoutId}`);
-          this.onLayoutShow(msg.layoutId);
+          this.onLayoutShow(msg.layoutId, msg.scheduleId);
         }
         break;
 

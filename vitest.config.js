@@ -64,7 +64,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],
-      include: ['packages/*/src/**/*.js'],
+      include: ['packages/*/src/**/*.js', 'src/**/*.js'], // from the root, and from one package
       exclude: [
         '**/node_modules/**',
         '**/dist/**',

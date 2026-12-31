@@ -211,8 +211,8 @@ stats-ack / logs-ack            → confirms submission
 | `displayId` | `string` | This display's unique hardware key |
 | `syncConfig` | `SyncConfig` | Sync configuration from CMS `RegisterDisplay` |
 | `transport` | `SyncTransport?` | Optional pre-built transport (for testing) |
-| `onLayoutChange` | `(layoutId, showAt) => void` | Called when lead requests a layout change |
-| `onLayoutShow` | `(layoutId) => void` | Called when lead gives the show signal |
+| `onLayoutChange` | `(layoutId, showAt, scheduleId) => void` | Called when lead requests a layout change |
+| `onLayoutShow` | `(layoutId, scheduleId) => void` | Called when lead gives the show signal |
 | `onVideoStart` | `(layoutId, regionId) => void` | Called when lead gives the video-start signal |
 | `onStatsReport` | `Function` | (Lead) Called when a follower sends stats |
 | `onLogsReport` | `Function` | (Lead) Called when a follower sends logs |
@@ -228,7 +228,7 @@ stats-ack / logs-ack            → confirms submission
 | `start()` | Both | Opens transport, begins heartbeats |
 | `stop()` | Both | Closes transport, clears timers |
 | `setSyncGroup(name)` | Both | Runtime group switch — see below |
-| `requestLayoutChange(layoutId)` | Lead | Sends `layout-change`, waits for ready, sends show |
+| `requestLayoutChange(layoutId, scheduleId?)` | Lead | Sends `layout-change`, waits for ready, sends show |
 | `requestVideoStart(layoutId, regionId)` | Lead | Signals synchronized video start |
 | `reportReady(layoutId)` | Follower | Reports layout is loaded and ready |
 | `reportStats(statsXml)` | Follower | Delegates stats submission to lead |
