@@ -14,6 +14,7 @@ const fake = vi.hoisted(() => ({
   schedule: {} as any,
   checkSchedule: 1,
   slow: 0, // seconds to read a file
+  widget: null as (() => Promise<string>) | null, // what the CMS answers for the page of a widget
 }));
 
 vi.mock('@xiboplayer/cache', async (original) => ({
@@ -51,6 +52,7 @@ vi.mock('@xiboplayer/xmds', async (original) => ({
         registerDisplay: async () => ({ code: 'READY', settings: {}, checkRf: 'rf', checkSchedule: String(fake.checkSchedule) }),
         requiredFiles: async () => ({ files: [], purge: [] }),
         schedule: async () => structuredClone(fake.schedule),
+        getResource: () => fake.widget!(),
       };
       return {
         protocol: 'rest',
@@ -70,6 +72,17 @@ function arrive(layoutId: number, what: 'layout' | 'picture' | 'both' = 'both', 
         render="native" duration="${duration}" useDuration="1" fileId="${layoutId}9"><options/><raw/></media></region></layout>`);
   }
   if (what !== 'layout') fake.files.set(`${store}/media/file/${layoutId}9`, 'picture');
+}
+
+/** The description of a layout with one text arrives. Its page comes from the CMS and goes to the store */
+function arriveWithText(layoutId: number) {
+  fake.files.set(`${store}/layouts/${layoutId}`, `<layout width="1920" height="1080" duration="600">
+    <region id="1" width="1920" height="1080" top="0" left="0"><media id="${layoutId}1" type="text"
+      render="html" duration="600" useDuration="1"><options/><raw/></media></region></layout>`);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (init?.method === 'PUT') fake.files.set(String(url).replace('/store/', ''), String(init.body));
+    return new Response('');
+  });
 }
 
 const event = (layoutId: number, extra = {}) => ({
@@ -372,5 +385,39 @@ describe('Rotation', () => {
 
     await seconds(45);
     expect(started().length).toBeGreaterThan(0);
+  });
+
+  it('shows the page of a widget that the CMS could not give at first', async () => {
+    arriveWithText(5);
+    let asked = 0;
+    fake.widget = async () => { asked++; throw new Error('CMS not reachable'); };
+    await start(5);
+    await seconds(5);
+    const frame = document.querySelector('iframe')!;
+    expect(started()).toEqual([5]);
+    expect(frame.srcdoc).toContain('unavailable');
+
+    // It hangs: no second question, and the layout stays
+    fake.widget = () => { asked++; return new Promise(() => {}); };
+    const before = asked;
+    await seconds(120);
+    expect(asked).toBe(before + 1);
+    expect(started()).toEqual([]);
+  });
+
+  it('shows the page of a widget as soon as the CMS gives it', async () => {
+    arriveWithText(5);
+    fake.widget = async () => { throw new Error('CMS not reachable'); };
+    await start(5);
+    await seconds(5);
+    const frame = document.querySelector('iframe')!;
+    expect(frame.srcdoc).toContain('unavailable');
+
+    fake.widget = async () => '<html><head></head><body>News</body></html>';
+    await seconds(65);
+    expect(frame.isConnected).toBe(true);
+    expect(frame.hasAttribute('srcdoc')).toBe(false);
+    expect(frame.src).toContain(`${PLAYER_API}/widgets/5/1/51`);
+    expect(started()).toEqual([5]);
   });
 });
