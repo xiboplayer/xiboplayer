@@ -16,6 +16,53 @@ function dateStr(hoursOffset = 0) {
   return d.toISOString();
 }
 
+describe('ScheduleManager - synchronised events', () => {
+  const now = { fromdt: dateStr(-1), todt: dateStr(1) };
+  const event = (scheduleid, file, extra = {}) => ({ id: file, file, scheduleid, priority: 0, syncEvent: true, ...now, ...extra });
+
+  function managerWith(...layouts) {
+    const manager = new ScheduleManager();
+    manager.setSchedule({ default: '9', layouts, campaigns: [] });
+    return manager;
+  }
+
+  it('finds the active synchronised event that has a layout', () => {
+    const manager = managerWith(
+      event('10', '1', { fromdt: dateStr(-3), todt: dateStr(-2) }),
+      event('11', '1'),
+      event('12', '1', { syncEvent: false, priority: 5 }),
+      event('13', '2', { syncEvent: false }),
+      event('14', '3', { fromdt: dateStr(2), todt: dateStr(3) }),
+    );
+    expect(manager.nextSyncEventId(1)).toBe('11');
+    expect(manager.nextSyncEventId(1)).toBe('11');
+    expect(manager.nextSyncEventId(2)).toBeUndefined();
+    expect(manager.nextSyncEventId(3)).toBeUndefined();
+    expect(manager.nextSyncEventId(9)).toBeUndefined();
+    expect(new ScheduleManager().nextSyncEventId(1)).toBeUndefined();
+  });
+
+  it('takes in turns the events that have the same layout', () => {
+    const manager = managerWith(event('11', '1'), event('12', '1'), event('13', '1', { priority: -1 }), event('14', '2'));
+    const ids = [1, 2, 1, 1].map(id => manager.nextSyncEventId(id));
+    expect(ids).toEqual(['11', '14', '12', '11']);
+  });
+
+  it('finds the layout of this display in an event, also a little before it starts', () => {
+    const manager = managerWith(
+      event('11', '1', { syncEvent: false }),
+      event('11', '2'),
+      event('12', '3', { fromdt: dateStr(1), todt: dateStr(2) }),
+      event(undefined, '4'),
+    );
+    expect(manager.getSyncLayout(11)).toBe('2');
+    expect(manager.getSyncLayout('12')).toBe('3');
+    expect(manager.getSyncLayout('13')).toBeUndefined();
+    expect(manager.getSyncLayout(undefined)).toBeUndefined();
+    expect(new ScheduleManager().getSyncLayout('11')).toBeUndefined();
+  });
+});
+
 describe('ScheduleManager - getScheduleId', () => {
   it('finds the event a layout is playing for', () => {
     const manager = new ScheduleManager();
