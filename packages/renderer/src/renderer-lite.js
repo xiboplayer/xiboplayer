@@ -916,9 +916,9 @@ export class RendererLite {
     // legacy translator output keep working.
     //
     // xpIf is the runtime guard expression — evaluated at show time
-    // against the injected XpStateStore. xpDayPart and xpMatch (with
-    // xpDatasource and xpJsonpath) say when the item may play, see
-    // play-conditions.js. xpBegin / xpEnd are captured for completeness.
+    // against the injected XpStateStore. xpDayPart, xpMatch (with
+    // xpDatasource and xpJsonpath), xpBegin and xpEnd say when the item
+    // may play, see play-conditions.js.
     // See xp-translation-matrix.md.
     const xpIf = options.xpIf ?? mediaEl.getAttribute('xpIf') ?? null;
     const xpDayPart = options.xpDayPart ?? mediaEl.getAttribute('xpDayPart') ?? null;
@@ -2925,10 +2925,10 @@ export class RendererLite {
     return !!this.layoutTimer && played >= this.currentLayout.duration * 1000 - 100;
   }
 
-  // ── Items with conditions (day parts and data) ───────────────────
+  // ── Items with conditions (day parts, data and time windows) ─────
 
   /**
-   * Set the time zone in which the hours of the day parts are read.
+   * Set the time zone in which hours and dates without a zone are read.
    * @param {string|null} timeZone - IANA name; null for the one of the computer
    */
   setTimeZone(timeZone) {
@@ -2943,9 +2943,9 @@ export class RendererLite {
     this._conditions.setClient(client);
   }
 
-  /** End the subscriptions to data that no playing region needs any more */
-  _releaseSources() {
-    this._conditions.keepSources(this._playingRegions().flatMap((region) => region.widgets));
+  /** End the subscriptions to data and the timer that no playing region needs any more */
+  _releaseConditions() {
+    this._conditions.keepFor(this._playingRegions().flatMap((region) => region.widgets));
   }
 
   /** The regions of the layout and of all overlays */
@@ -2961,11 +2961,12 @@ export class RendererLite {
       return;
     }
     const { widgets, currentIndex } = region;
+    // Before the look, so that no moment gets lost between the two
+    if (this._conditions.dependOnTime(widgets)) this._conditions.watch(widgets);
     region.fitting = this._conditions.fitting(widgets, currentIndex);
     if (region.fitting.size === 0 && this._mustNotBeEmpty(region)) {
       region.fitting = this._conditions.lastToEnd(widgets, currentIndex);
     }
-    if (this._conditions.dependOnTime(widgets)) this._conditions.watch();
   }
 
   /**
@@ -3019,7 +3020,7 @@ export class RendererLite {
 
   /**
    * Look again at the conditions of all the regions that play.
-   * @returns {boolean} Whether any region has items with a day part
+   * @returns {boolean} Whether any region has items that depend on the time
    */
   _recheckRegions() {
     const main = new Set(this.regions.values());
@@ -4422,7 +4423,7 @@ export class RendererLite {
     this.currentLayout = preloaded.layout;
     this.currentLayoutId = layoutId;
     this.regions = preloaded.regions;
-    this._releaseSources();
+    this._releaseConditions();
 
     // SMIL State Track B — apply xp-state-init on layout activation
     // (parity with the non-preload path in renderLayout). Preloaded
@@ -4756,7 +4757,7 @@ export class RendererLite {
     }
 
     this.regions.clear();
-    this._releaseSources();
+    this._releaseConditions();
 
     // Emit LAST — re-entrant renderLayout() sees currentLayout=null,
     // so stopCurrentLayout() returns early. No cascade.
@@ -4987,7 +4988,7 @@ export class RendererLite {
 
     // Remove from active overlays
     this.activeOverlays.delete(layoutId);
-    this._releaseSources();
+    this._releaseConditions();
 
     // Emit overlay end event
     this.emit('overlayEnd', layoutId);
