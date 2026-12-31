@@ -1,6 +1,6 @@
 {
   "name": "@xiboplayer/settings",
-  "version": "0.7.25",
+  "version": "0.7.26",
   "description": "CMS settings management and application for xiboplayer",
   "type": "module",
   "main": "./src/index.js",

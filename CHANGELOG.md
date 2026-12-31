@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.26 (2026-12-31)
+
+- fix(player): show a layout that changed in the CMS under the same number
+- feat(settings,pwa): obey "Expire Modified Layouts": show the new version at once, or when the current one ends
+
 ## 0.7.25 (2026-12-30)
 
 - fix(renderer): a layout that waits for its widgets is not stalled
