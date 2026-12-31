@@ -525,8 +525,9 @@ export class CmsApiClient {
   /**
    * Create a schedule event
    * @param {Object} params
-   * @param {number} params.eventTypeId - 1=Campaign, 2=Command, 3=Overlay
-   * @param {number} params.campaignId - Campaign to schedule
+   * @param {number} params.eventTypeId - 1=Layout, 2=Command, 3=Overlay, 4=Interrupt, 5=Campaign,
+   *   6=Action, 7=Media (video/image), 8=Playlist, 9=Synchronised, 10=Data connector
+   * @param {number} params.campaignId - Campaign to schedule; for a layout, the campaignId of that layout
    * @param {Array<number>} params.displayGroupIds - Target display group IDs
    * @param {string} params.fromDt - Start date (ISO 8601)
    * @param {string} params.toDt - End date (ISO 8601)

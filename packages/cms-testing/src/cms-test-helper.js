@@ -305,7 +305,7 @@ export class CmsTestHelper {
     const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
     const event = await this.api.createSchedule({
-      eventTypeId: 1, // Campaign
+      eventTypeId: 5, // Campaign
       campaignId,
       displayGroupIds: [displayGroupId],
       // Xibo expects "Y-m-d H:i:s" format, not ISO 8601

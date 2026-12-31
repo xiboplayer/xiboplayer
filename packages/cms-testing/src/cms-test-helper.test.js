@@ -122,4 +122,17 @@ describe('CmsTestHelper', () => {
       expect([...cms.layouts.keys()]).toEqual([]);
     });
   });
+
+  it('scheduleOnTestDisplay() creates a campaign event', async () => {
+    helper.testDisplayGroup = 7;
+    fetch.mockResolvedValue(json({ eventId: 55 }));
+
+    expect(await helper.scheduleOnTestDisplay(20)).toBe(55);
+
+    const [url, { method, body }] = fetch.mock.lastCall;
+    expect([method, url]).toEqual(['POST', 'https://cms.example.com/api/schedule']);
+    expect(body.get('eventTypeId')).toBe('5');
+    expect(body.get('campaignId')).toBe('20');
+    expect(body.getAll('displayGroupIds[]')).toEqual(['7']);
+  });
 });
