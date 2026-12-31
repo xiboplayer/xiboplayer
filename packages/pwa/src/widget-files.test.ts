@@ -74,6 +74,28 @@ describe('WidgetFiles', () => {
     expect(await widgetFiles.missing(['flipclock.css'], [''], true)).toEqual([]);
   });
 
+  it('asks again every five minutes while a file neither arrives nor fails', async () => {
+    const missing = (patient: boolean) => widgetFiles.missing(['flipclock.css'], [''], patient);
+    expect(await missing(false)).toEqual(['flipclock.css']);
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(await missing(false)).toEqual(['flipclock.css']);
+    expect(onFailed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith('flipclock.css');
+    expect(await missing(false)).toEqual([]);
+
+    expect(await missing(true)).toEqual(['flipclock.css']);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(onFailed).toHaveBeenCalledTimes(2);
+
+    expect(await missing(true)).toEqual(['flipclock.css']);
+    widgetFiles.arrived(css);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(onFailed).toHaveBeenCalledTimes(2);
+    widgetFiles.expect([css]);
+    expect(await missing(false)).toEqual(['flipclock.css']);
+  });
+
   it('knows the files of the widget modules', () => {
     const ids = [12, -5, -100000001, -200000001, -300000001, -400000001];
     expect(ids.filter(id => isModuleFile({ type: 'media', id }))).toEqual([-5, -100000001, -300000001, -400000001]);

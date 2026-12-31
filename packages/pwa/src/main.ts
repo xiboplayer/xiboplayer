@@ -172,7 +172,7 @@ export class PwaPlayer {
       this.layoutRenewal.check();
     },
   });
-  private _heldLayouts = new Set<number>(); // Waited for files of their widgets since the last start of a layout
+  private _heldLayouts = new Set<number>(); // Waited for files of their widgets while nothing played
   /** Videos that stop with an error */
   private readonly videoRecovery = new VideoRecovery({
     missingChunks: async (file) => {
@@ -2467,11 +2467,12 @@ export class PwaPlayer {
       if (!this.renderer.hasPreloadedLayout(layoutId, xlfXml)) {
         await this.fetchWidgetHtml(xlfDoc, layoutId);
 
-        // With nothing else to show, it does not wait for a file that failed
-        const patient = this.renderer.isLayoutPlaying() || !this._heldLayouts.has(layoutId);
+        // With nothing else to show, it does not wait for a file that failed or takes long
+        const playing = this.renderer.isLayoutPlaying();
+        const patient = playing || !this._heldLayouts.has(layoutId);
         const widgetFiles = await this.missingWidgetFiles(xlfDoc, layoutId, patient);
         if (widgetFiles.length > 0) {
-          this._heldLayouts.add(layoutId);
+          if (!playing) this._heldLayouts.add(layoutId);
           this.updateStatus(`Preparing layout ${layoutId}...`);
           this.core.setPendingLayout(layoutId, widgetFiles);
           ready = false;

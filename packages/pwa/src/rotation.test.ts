@@ -523,6 +523,29 @@ describe('Rotation', () => {
       expect(started()).toEqual([2]);
     });
 
+    it('that hang do not leave the screen empty', async () => {
+      fake.required = [css];
+      arriveWithClock(2);
+      await start(2);
+      await downloading(1);
+      await seconds(290);
+      expect(started()).toEqual([]);
+      await seconds(15);
+      expect(started()).toEqual([2]);
+    });
+
+    it('that take long hold the layout while others play', async () => {
+      fake.required = [css];
+      arrive(1); arriveWithClock(2);
+      await start(1, 2);
+      await downloading(1);
+      await seconds(700);
+      expect(new Set(started())).toEqual(new Set([1]));
+      await downloaded(css);
+      await seconds(30);
+      expect(started()).toContain(2);
+    });
+
     it('that fail let another layout that is ready go first', async () => {
       fake.required = [css];
       arrive(1); arriveWithClock(2);

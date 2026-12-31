@@ -11,7 +11,10 @@
  * many minutes to have it, and the widget shows its own notice until then.
  */
 
-/** How long a layout waits, while others play, for a file whose download fails */
+/**
+ * How long a layout waits for a file: from the first failure of its download
+ * while others play, from the first look when there is nothing else to show
+ */
 const PATIENCE_MS = 5 * 60 * 1000;
 
 const NOT_IN_A_NAME = /[^\w.%~+@-]+/;
@@ -26,7 +29,7 @@ interface RequiredFile {
 
 export interface WidgetFilesDeps {
   isStored: (file: RequiredFile) => Promise<boolean>;
-  /** The download of this file failed, or nobody waits for it any more */
+  /** The download of this file failed or takes long: decide again */
   onFailed: (name: string) => void;
 }
 
@@ -49,6 +52,10 @@ export class WidgetFiles {
   private coming = new Map<string, RequiredFile>();
   /** Files that could not be downloaded → end of the patience, or null when it is over */
   private failures = new Map<string, ReturnType<typeof setTimeout> | null>();
+  /** Files that a layout waits for → next moment to decide again */
+  private waits = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Files that neither arrived nor failed in that time */
+  private late = new Set<string>();
 
   constructor(private readonly deps: WidgetFilesDeps) {}
 
@@ -60,9 +67,13 @@ export class WidgetFiles {
   }
 
   arrived(file: RequiredFile): void {
-    this.coming.delete(nameOf(file));
-    clearTimeout(this.failures.get(nameOf(file)) ?? undefined);
-    this.failures.delete(nameOf(file));
+    const name = nameOf(file);
+    this.coming.delete(name);
+    clearTimeout(this.failures.get(name) ?? undefined);
+    this.failures.delete(name);
+    clearTimeout(this.waits.get(name));
+    this.waits.delete(name);
+    this.late.delete(name);
   }
 
   failed(file: RequiredFile, error: any): void {
@@ -84,7 +95,7 @@ export class WidgetFiles {
    * Names of the files that have to arrive before a layout starts
    * @param listed - Names that the CMS gives for the layout
    * @param pages - HTML of its widgets
-   * @param patient - Wait also for files whose download failed: there is something else to show
+   * @param patient - Wait also for files that failed or take long: there is something else to show
    */
   async missing(listed: string[], pages: string[], patient: boolean): Promise<string[]> {
     if (pages.length === 0 || this.coming.size === 0) return [];
@@ -95,7 +106,20 @@ export class WidgetFiles {
       const file = this.coming.get(name)!;
       if (await this.deps.isStored(file) && this.coming.get(name) === file) this.coming.delete(name);
     }));
-    return names.filter(name => this.coming.has(name)
-      && (!this.failures.has(name) || (patient && this.failures.get(name) !== null)));
+    const missing = names.filter(name => this.coming.has(name) && (patient
+      ? this.failures.get(name) !== null
+      : !this.failures.has(name) && !this.late.has(name)));
+    missing.forEach(name => this.watch(name));
+    return missing;
+  }
+
+  /** A download can hang without an error, and then nothing else would wake the layout */
+  private watch(name: string): void {
+    if (this.waits.has(name)) return;
+    this.waits.set(name, setTimeout(() => {
+      this.waits.delete(name);
+      this.late.add(name);
+      this.deps.onFailed(name);
+    }, PATIENCE_MS));
   }
 }
