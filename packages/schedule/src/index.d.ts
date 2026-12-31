@@ -12,6 +12,8 @@ export class ScheduleManager {
   recordPlay(layoutId: string | number): void;
   isSyncEvent(layoutFile: string): boolean;
   getCurrentOverlays(): any[];
+  nextSyncEventId(layoutId: string | number): string | number | undefined;
+  getSyncLayout(scheduleId?: string | number): string | undefined;
   getScheduleId(layoutId: string | number): number;
   getCommands?(): any[];
   getDataConnectors(now?: Date): any[];

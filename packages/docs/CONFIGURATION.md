@@ -324,7 +324,7 @@ Followers discover the lead's relay automatically via mDNS (v0.7.1+). The CMS-pr
 | `sync.staggerMs` | number | Local | Delay between displays in choreography (default: 150) |
 | `sync.gridCols` | number | Local | Grid width for 2D choreography |
 | `sync.gridRows` | number | Local | Grid height for 2D choreography |
-| `sync.layoutMap` | object | CMS | Wall mode: maps lead layout IDs to position-specific layouts |
+| `sync.layoutMap` | object | Local | Wall mode: maps lead layout IDs to position-specific layouts, instead of those that the CMS schedules for each display |
 
 ## Choreography Effects (v0.7.1)
 

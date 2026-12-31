@@ -1235,7 +1235,7 @@ export class PlayerCore extends EventEmitter {
         // requestLayoutChange coordinates the show timing with followers.
         this._preparingLayoutId = layoutId;
         this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
-        this.syncManager.requestLayoutChange(layoutId).catch(err => {
+        this.syncManager.requestLayoutChange(layoutId, this.schedule.nextSyncEventId(layoutId)).catch(err => {
           log.error('[Sync] Layout change failed:', err);
         });
         return;
