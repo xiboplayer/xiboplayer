@@ -10,6 +10,7 @@ const layoutOf = (regions, duration = 0) => `<layout width="1920" height="1080"$
 </layout>`;
 const media = (id, type, duration, options = '') =>
   `<media id="${id}" type="${type}" duration="${duration}" fileId="${id.slice(1)}"><options><uri>${id}.${type === 'video' ? 'mp4' : type}</uri>${options}</options></media>`;
+const FADE_OUT = '<transOut>fadeOut</transOut><transOutDuration>500</transOutDuration>';
 
 describe('Widgets that nobody sees', () => {
   let container;
@@ -36,6 +37,7 @@ describe('Widgets that nobody sees', () => {
   afterEach(() => {
     renderer.cleanup();
     container.remove();
+    delete window.pdfjsLib;
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -107,6 +109,96 @@ describe('Widgets that nobody sees', () => {
     it('that comes late still counts for the layout that plays', async () => {
       await renderer.renderLayout(layoutOf([[media('m5', 'text', 5)]]), 3);
       expect(renderer.currentLayout.duration).toBe(45);
+    });
+  });
+
+  describe('Layout whose time is over while the next one is not ready', () => {
+    let events;
+
+    const play = async (xlf, late = 500) => {
+      events = [];
+      renderer.on('widgetStart', ({ widgetId }) => events.push(`+${widgetId}`));
+      renderer.on('widgetEnd', ({ widgetId }) => events.push(`-${widgetId}`));
+      renderer.on('layoutEnd', () => events.push('end'));
+      await renderer.renderLayout(xlf, 1);
+      await picturesLoadedAfter(late);
+    };
+    const isSeen = (id) => {
+      const { visibility, opacity } = elementOf(id).style;
+      return visibility === 'visible' && opacity === '1';
+    };
+
+    it('keeps its last picture and starts no other widget', async () => {
+      await play(layoutOf([[media('m1', 'image', 10), media('m2', 'image', 10)]]));
+      await vi.advanceTimersByTimeAsync(40000);
+      expect(events).toEqual(['+m1', '-m1', '+m2', '-m2', 'end']);
+      expect(isSeen('m2')).toBe(true);
+      expect(isSeen('m1')).toBe(false);
+    });
+
+    it('starts again from the first widget when it is played again', async () => {
+      await play(layoutOf([[media('m1', 'image', 10), media('m2', 'image', 10)]]));
+      await vi.advanceTimersByTimeAsync(40000);
+      events.length = 0;
+      await renderer.renderLayout(layoutOf([[media('m1', 'image', 10), media('m2', 'image', 10)]]), 1);
+      await picturesLoadedAfter(500);
+      expect(isSeen('m1')).toBe(true);
+      await vi.advanceTimersByTimeAsync(40000);
+      expect(events).toEqual(['+m1', '-m1', '+m2', '-m2', 'end']);
+    });
+
+    it('goes round while its time is not over', async () => {
+      await play(layoutOf([[media('m1', 'image', 10), media('m2', 'image', 10)]], 60));
+      await vi.advanceTimersByTimeAsync(70000);
+      expect(events).toEqual([...Array(3).fill(['+m1', '-m1', '+m2', '-m2']).flat(), 'end']);
+    });
+
+    it('goes on when it gets more time in its last moment', async () => {
+      html = { m5: '' };
+      await play(layoutOf([[media('m1', 'image', 10), media('m2', 'image', 10)], [media('m5', 'text', 20)]]));
+      await vi.advanceTimersByTimeAsync(19600);
+      expect(events.at(-1)).toBe('-m2');
+      const widget = renderer.regions.get('r2').widgets[0];
+      renderer._parseDurationComments('<!-- DURATION=60 -->', widget);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(events.slice(-2)).toEqual(['-m2', '+m1']);
+    });
+
+    it('does not fade its last picture out', async () => {
+      const animate = vi.spyOn(Element.prototype, 'animate').mockReturnValue({});
+      await play(layoutOf([[media('m1', 'image', 10, FADE_OUT), media('m2', 'image', 10, FADE_OUT)]]));
+      await vi.advanceTimersByTimeAsync(40000);
+      expect(animate.mock.contexts).toEqual([elementOf('m1')]);
+    });
+
+    it.each([
+      ['stays on the last page of a PDF', 30, [2, 3]],
+      ['shows a PDF again while its time is not over', 60, [2, 3, 1, 2, 3]],
+    ])('%s', async (_, duration, seen) => {
+      const pages = [];
+      vi.spyOn(Object.getPrototypeOf(document.createElement('canvas')), 'getContext').mockReturnValue({ clearRect() {} });
+      window.pdfjsLib = { getDocument: () => ({ destroy: async () => {}, promise: Promise.resolve({
+        numPages: 3,
+        getPage: async (number) => ({
+          getViewport: () => ({ width: 100, height: 100 }),
+          render: () => { pages.push(number); return { promise: Promise.resolve(), cancel() {} }; },
+          cleanup() {},
+        }),
+      }) }) };
+      await play(layoutOf([[media('m1', 'pdf', 30)]], duration));
+      pages.length = 0;
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(pages).toEqual(seen);
+    });
+
+    it('does not hold the widgets of an overlay', async () => {
+      await play(layoutOf([[media('m1', 'image', 10)]], 12));
+      await vi.advanceTimersByTimeAsync(3700);
+      const started = [];
+      renderer.on('overlayWidgetStart', ({ widgetId }) => started.push(widgetId));
+      await renderer.renderOverlay(layoutOf([[media('m7', 'image', 4), media('m8', 'image', 4)]]), 9);
+      await vi.advanceTimersByTimeAsync(8100); // the time of the layout is over, its timer has not run
+      expect(started).toEqual(['m7', 'm8', 'm7']);
     });
   });
 });

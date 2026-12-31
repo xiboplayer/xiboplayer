@@ -333,7 +333,7 @@ export class RendererLite {
     this.audioOverlays = new Map(); // widgetId => [HTMLAudioElement] (audio overlays for widgets)
 
     // Bound methods (avoid lambda allocation per call in startRegion/_advanceRegion)
-    this._stopWidgetBound = (rid, idx) => this.stopWidget(rid, idx);
+    this._stopWidgetBound = (rid, idx, keepPicture) => this.stopWidget(rid, idx, keepPicture);
     this._renderWidgetBound = (rid, idx) => this.renderWidget(rid, idx);
 
     // Scale state (for fitting layout to screen)
@@ -2249,6 +2249,7 @@ export class RendererLite {
    */
   async startLayoutTimerWhenReady(layoutId, layout) {
     this._timerWait = null; // an earlier wait may no longer start its timer
+    this._regionsStartedAt = performance.now();
     if (!layout || layout.duration <= 0) return;
 
     // Collect readiness promises for each region's first (current) widget
@@ -2513,7 +2514,7 @@ export class RendererLite {
    * Returns { widget, animPromise } synchronously — callers await animPromise if needed.
    * NOT async, so callers that don't need the animation stay on the same microtask.
    */
-  _hideWidget(region, widgetIndex) {
+  _hideWidget(region, widgetIndex, keepPicture = false) {
     const widget = region.widgets[widgetIndex];
     if (!widget) return { widget: null, animPromise: null };
 
@@ -2522,7 +2523,7 @@ export class RendererLite {
     this._markHidden(widgetElement);
 
     let animPromise = null;
-    if (widget.transitions.out) {
+    if (widget.transitions.out && !keepPicture) {
       const animation = Transitions.apply(
         widgetElement, widget.transitions.out, false, region.width, region.height
       );
@@ -2531,10 +2532,10 @@ export class RendererLite {
       }
     }
 
-    const videoEl = widgetElement.querySelector('video');
     // A video widget is the <video> itself. It keeps its source for the next showing.
     if (widgetElement.tagName === 'VIDEO') widgetElement.pause();
 
+    const videoEl = widgetElement.querySelector('video');
     if (videoEl) {
       videoEl.pause();
 
@@ -2633,9 +2634,9 @@ export class RendererLite {
    */
   _parseDurationComments(html, widget) {
     const oldDuration = widget.duration;
-
     // The widget may belong to an overlay or to a layout that is loaded in advance
     const isPlaying = !!this.currentLayout?.regions.some((region) => region.widgets.includes(widget));
+
     const durationMatch = html.match(/<!--\s*DURATION=(\d+)\s*-->/);
     if (durationMatch) {
       const newDuration = parseInt(durationMatch[1], 10);
@@ -2842,7 +2843,7 @@ export class RendererLite {
       });
     }
 
-    hideFn(regionId, widgetIndex);
+    hideFn(regionId, widgetIndex, this._isTimeOver(region));
 
     this._updateFitting(region);
     const nextIndex = this._fittingIndex(region, region.currentIndex + 1);
@@ -2863,11 +2864,28 @@ export class RendererLite {
       return;
     }
 
-    // Don't start next widget if layout has already ended (race with layout timer)
-    if (this.layoutEndEmitted) return;
+    const startNext = () => {
+      // Don't start next widget if layout has already ended (race with layout timer)
+      if (this.layoutEndEmitted) return;
+      if (this._isTimeOver(region)) {
+        region.timer = setTimeout(startNext, 1000); // The layout may still get more time
+        return;
+      }
+      region.currentIndex = nextIndex;
+      playNext();
+    };
+    startNext();
+  }
 
-    region.currentIndex = nextIndex;
-    playNext();
+  /**
+   * Whether a region of the layout has played as long as the layout lasts. The timer of the layout
+   * starts later than its regions and ends later: a new turn would be seen only for that moment, or
+   * for as long as the next layout is not ready.
+   */
+  _isTimeOver(region) {
+    if (this.regions.get(region.config?.id) !== region) return false; // An overlay has its own time
+    const played = performance.now() - this._regionsStartedAt;
+    return !!this.layoutTimer && played >= this.currentLayout.duration * 1000 - 100;
   }
 
   // ── Items with conditions (day parts and data) ───────────────────
@@ -3034,14 +3052,14 @@ export class RendererLite {
    * @param {string} regionId - Region ID
    * @param {number} widgetIndex - Widget index
    */
-  async stopWidget(regionId, widgetIndex) {
+  async stopWidget(regionId, widgetIndex, keepPicture = false) {
     const key = `${regionId}:${widgetIndex}`;
     if (!this._startedWidgets.delete(key)) return; // idempotent: already stopped
 
     const region = this.regions.get(regionId);
     if (!region) return;
 
-    const { widget, animPromise } = this._hideWidget(region, widgetIndex);
+    const { widget, animPromise } = this._hideWidget(region, widgetIndex, keepPicture);
     // Emit widgetEnd immediately — don't wait for exit animation.
     // If we await animPromise first, a pool eviction can remove the DOM element,
     // causing the animation's onfinish to never fire and widgetEnd to be lost.
@@ -3528,6 +3546,7 @@ export class RendererLite {
         // Schedule next page (only after current render completes)
         if (totalPages > 1 && !stopped) {
           cycleTimer = setTimeout(() => {
+            if (currentPage >= totalPages && this._isTimeOver(region)) return;
             currentPage = currentPage >= totalPages ? 1 : currentPage + 1;
             cyclePage();
           }, timePerPage);
