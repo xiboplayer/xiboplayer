@@ -135,4 +135,16 @@ describe('CmsTestHelper', () => {
     expect(body.get('campaignId')).toBe('20');
     expect(body.getAll('displayGroupIds[]')).toEqual(['7']);
   });
+
+  it('scheduleOnTestDisplay() uses the configured group and tracks the event of a wrapped answer', async () => {
+    helper = new CmsTestHelper({ cmsUrl: 'https://cms.example.com', testDisplayGroupId: '4' });
+    helper.api.accessToken = 't';
+    helper.api.tokenExpiry = Infinity;
+    fetch.mockResolvedValue(json({ id: 55, data: { eventId: 55 } }, 201));
+
+    expect(await helper.scheduleOnTestDisplay(20)).toBe(55);
+
+    expect(fetch.mock.lastCall[1].body.getAll('displayGroupIds[]')).toEqual(['4']);
+    expect(helper.trackedResources).toEqual([{ type: 'schedule', id: 55, label: undefined }]);
+  });
 });

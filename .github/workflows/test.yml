@@ -43,6 +43,8 @@ jobs:
       # Pointing this at xibo-dev.superpantalles.com made the job fail with
       # ENOTFOUND: that host has no public DNS record or ingress.
       cms-url: ''
+      # The e2e tests start their player here (packages/cms-testing/tests/e2e/global-setup.js)
+      player-url: http://localhost:18765/player/
     secrets:
       CMS_CLIENT_ID: ${{ secrets.CMS_CLIENT_ID }}
       CMS_CLIENT_SECRET: ${{ secrets.CMS_CLIENT_SECRET }}

@@ -4,9 +4,9 @@
  * Creates a layout with two regions (left panel + right panel),
  * schedules it, and verifies both regions render.
  */
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { createTestHelper } from '../../src/cms-test-helper.js';
-import { gotoPlayerAndWaitForRegion } from './e2e-helpers.js';
+import { expectOnScreen, gotoPlayer } from './e2e-helpers.js';
 
 test.describe('Multi-Region Layout Rendering', () => {
   let helper;
@@ -50,16 +50,12 @@ test.describe('Multi-Region Layout Rendering', () => {
 
     await helper.scheduleOnTestDisplay(campaignId, { priority: 10 });
 
-    // Wait for the first region to appear
-    const firstRegionId = result.regions[0].regionId;
-    await gotoPlayerAndWaitForRegion(page, firstRegionId);
-
-    // Wait a moment for all regions to render
-    await page.waitForTimeout(3000);
-
-    // Verify regions exist (may be 1 if XLF merges them, or 2+ for multi-region)
-    const regions = await page.locator('.renderer-lite-region').count();
-    expect(regions).toBeGreaterThanOrEqual(1);
+    const [left, right] = result.regions;
+    await gotoPlayer(page);
+    await expectOnScreen(page, helper, {
+      layoutId: result.layoutId,
+      texts: { [left.regionId]: 'LEFT', [right.regionId]: 'RIGHT' }
+    });
 
     await page.screenshot({ path: 'test-results/multi-region.png', fullPage: true });
   });

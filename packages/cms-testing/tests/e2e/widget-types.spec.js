@@ -4,9 +4,9 @@
  * Tests rendering of different widget types:
  * text, embedded HTML.
  */
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { createTestHelper } from '../../src/cms-test-helper.js';
-import { gotoPlayerAndWaitForRegion } from './e2e-helpers.js';
+import { expectOnScreen, gotoPlayer } from './e2e-helpers.js';
 
 test.describe('Widget Types Rendering', () => {
   let helper;
@@ -21,11 +21,6 @@ test.describe('Widget Types Rendering', () => {
   });
 
   test('should render a text widget with rich HTML', async ({ page }) => {
-    if (!helper.testDisplay) {
-      test.skip();
-      return;
-    }
-
     const { layoutId, regionId } = await helper.createSimpleLayout({
       name: `E2E Text Widget ${Date.now()}`,
       widgetType: 'text',
@@ -55,21 +50,13 @@ test.describe('Widget Types Rendering', () => {
 
     await helper.scheduleOnTestDisplay(campaignId, { priority: 10 });
 
-    await gotoPlayerAndWaitForRegion(page, regionId);
-
-    // Verify widget is rendered inside a region
-    const widget = page.locator('.renderer-lite-region .renderer-lite-widget');
-    await expect(widget.first()).toBeAttached();
+    await gotoPlayer(page);
+    await expectOnScreen(page, helper, { layoutId, texts: { [regionId]: 'Testing bold, italic, and colored text rendering.' } });
 
     await page.screenshot({ path: 'test-results/widget-text.png', fullPage: true });
   });
 
   test('should render an embedded HTML widget', async ({ page }) => {
-    if (!helper.testDisplay) {
-      test.skip();
-      return;
-    }
-
     const { layoutId, regionId } = await helper.createSimpleLayout({
       name: `E2E Embedded ${Date.now()}`,
       widgetType: 'embedded',
@@ -90,7 +77,8 @@ test.describe('Widget Types Rendering', () => {
 
     await helper.scheduleOnTestDisplay(campaignId, { priority: 10 });
 
-    await gotoPlayerAndWaitForRegion(page, regionId);
+    await gotoPlayer(page);
+    await expectOnScreen(page, helper, { layoutId, texts: { [regionId]: 'Embedded Widget' } });
 
     await page.screenshot({ path: 'test-results/widget-embedded.png', fullPage: true });
   });

@@ -4,9 +4,9 @@
  * Creates a single-region text layout via API, schedules it,
  * then verifies the player renders it correctly.
  */
-import { test, expect } from '@playwright/test';
+import { test } from '@playwright/test';
 import { createTestHelper } from '../../src/cms-test-helper.js';
-import { gotoPlayerAndWaitForRegion } from './e2e-helpers.js';
+import { expectOnScreen, gotoPlayer } from './e2e-helpers.js';
 
 test.describe('Simple Layout Rendering', () => {
   let helper;
@@ -37,12 +37,8 @@ test.describe('Simple Layout Rendering', () => {
 
     await helper.scheduleOnTestDisplay(campaignId, { priority: 10 });
 
-    // Navigate and wait for our region to appear in the DOM
-    await gotoPlayerAndWaitForRegion(page, regionId);
-
-    // Verify a widget is rendered inside the region
-    const widget = page.locator('.renderer-lite-region .renderer-lite-widget');
-    await expect(widget.first()).toBeAttached();
+    await gotoPlayer(page);
+    await expectOnScreen(page, helper, { layoutId, texts: { [regionId]: 'E2E Test Active' } });
 
     await page.screenshot({ path: 'test-results/simple-layout.png', fullPage: true });
   });

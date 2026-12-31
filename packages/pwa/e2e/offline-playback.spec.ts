@@ -8,14 +8,9 @@
  * are the real ones, and the CMS is a server of its own (cms-server.ts).
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { mkdtempSync, rmSync } from 'fs';
-import type { Server } from 'http';
-import type { AddressInfo } from 'net';
-import { tmpdir } from 'os';
-import path from 'path';
-import { startServer } from '../../proxy/src/index.js';
 import { computeCmsId } from '../../utils/src/config.js';
-import { PWA_DIST, startCms, type CmsServer } from './helpers/cms-server';
+import { startCms, type CmsServer } from './helpers/cms-server';
+import { startPlayer } from './helpers/player-server';
 
 test.use({
   // No name outside this computer resolves: the player asks nobody but the CMS
@@ -78,19 +73,14 @@ test.describe('Offline playback', () => {
   test.afterEach(() => cms.stop());
 
   test('the player with its local server plays on without the CMS', async ({ browser }) => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'xibo-offline-'));
-    const { server }: { server: Server } = await startServer({
-      port: 0, pwaPath: PWA_DIST, dataDir, pwaConfig: configFor(`http://localhost:${cms.port}`), relaxSslCerts: false,
-    });
+    const player = await startPlayer(configFor(`http://localhost:${cms.port}`));
     const context = await browser.newContext({ serviceWorkers: 'allow' });
     try {
-      const page = await newPlayer(context, `http://localhost:${(server.address() as AddressInfo).port}/player/`);
+      const page = await newPlayer(context, player.url);
       await playsOnWithoutCms(page, () => cms.stop());
     } finally {
       await context.close();
-      server.closeAllConnections();
-      server.close();
-      rmSync(dataDir, { recursive: true, force: true });
+      player.stop();
     }
   });
 

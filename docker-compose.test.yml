@@ -33,7 +33,9 @@ services:
       MYSQL_ROOT_PASSWORD: root
       CMS_SERVER_NAME: localhost
       XMR_HOST: xmr
-      CMS_DEV_MODE: "true"
+      # Development mode starts no cron, and without the first maintenance a
+      # player gets no files.
+      CMS_DEV_MODE: "false"
       CMS_QUICK_CHART_URL: ""
     ports:
       - "18080:80"

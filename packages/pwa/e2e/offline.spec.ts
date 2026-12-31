@@ -3,8 +3,8 @@
 /**
  * Offline resilience tests.
  *
- * Verifies the player continues rendering after going offline
- * and does not crash or show an error page.
+ * Verifies the player does not crash or show an error page after going offline.
+ * What it plays then is in offline-playback.spec.ts.
  */
 import { test, expect } from '@playwright/test';
 import { mockCms } from './helpers/mock-cms';
@@ -12,32 +12,6 @@ import { mockCms } from './helpers/mock-cms';
 test.describe('Offline resilience', () => {
   test.beforeEach(async ({ page }) => {
     await mockCms(page, { displayName: 'E2E Offline Test' });
-  });
-
-  test('player continues rendering after going offline', async ({ page, context }) => {
-    await page.goto('/player/');
-
-    // Wait for player to fully initialize and render
-    const container = page.locator('#player-container');
-    await expect(container).toBeVisible({ timeout: 10_000 });
-
-    // Capture a reference to what's rendered before going offline
-    const contentBefore = await container.innerHTML();
-
-    // Go offline
-    await context.setOffline(true);
-
-    // Wait a bit and verify the player is still rendering
-    await page.waitForTimeout(3_000);
-
-    await expect(container).toBeVisible();
-    const contentAfter = await container.innerHTML();
-
-    // Container should still have content (not be empty)
-    expect(contentAfter.length).toBeGreaterThan(0);
-
-    // Restore connectivity for cleanup
-    await context.setOffline(false);
   });
 
   test('player does not show error page when offline', async ({ page, context }) => {

@@ -2,8 +2,10 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 120000, // 2 min per test — player needs time to collect + render
+  globalSetup: './tests/e2e/global-setup.js',
+  timeout: 180000, // more than one expectOnScreen, which says what is wrong
   retries: 1,
+  maxFailures: 2, // a player that shows nothing fails every test: stop before the job does
   workers: 1, // Serial — shared CMS state
   use: {
     // Player URL from env
