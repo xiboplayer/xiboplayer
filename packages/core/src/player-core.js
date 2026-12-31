@@ -200,7 +200,7 @@ export class PlayerCore extends EventEmitter {
     this._lastTimeline = null;
 
     // Layout override state (for changeLayout/overlayLayout via XMR → revertToSchedule)
-    this._layoutOverride = null; // { layoutId, type: 'change'|'overlay', waiting: not ready, the schedule goes on }
+    this._layoutOverride = null; // { layoutId, type: 'change'|'overlay', repeat, waiting: not ready, the schedule goes on }
     this._autoRevertTimer = null;
     this._notReady = new Set(); // layouts found not ready since a layout last started
     this._notReadyTimer = null;
@@ -1160,11 +1160,23 @@ export class PlayerCore extends EventEmitter {
    * Pops the next entry from the queue and emits layout-prepare-request.
    */
   advanceToNextLayout() {
-    // Don't cycle while another layout replaces the schedule (XMR changeLayout).
+    // Don't cycle while another layout replaces the schedule (changeLayout): it
+    // plays once, or again and again when it has a duration or `untilReverted`.
     // An overlay is shown on top: the schedule goes on underneath.
     if (this._layoutOverride && this._layoutOverride.type !== 'overlay' && !this._layoutOverride.waiting) {
-      log.info('Layout override active, not advancing schedule');
-      return;
+      if (this.currentLayoutId || this._preparingLayoutId) {
+        log.info('Layout override active, not advancing schedule');
+        return;
+      }
+      const { layoutId, repeat } = this._layoutOverride;
+      if (repeat) {
+        log.info(`Pushed layout ${layoutId} ended, playing it again`);
+        this._preparingLayoutId = layoutId;
+        this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+        return;
+      }
+      log.info(`Pushed layout ${layoutId} ended, going on with the schedule`);
+      this._layoutOverride = null;
     }
 
     const next = this._nextLayoutToTry();
@@ -1587,13 +1599,19 @@ export class PlayerCore extends EventEmitter {
   /**
    * Change to a specific layout (called by XMR wrapper)
    * Tracks override state so revertToSchedule() can undo it.
+   * @param {number|string} layoutId
+   * @param {Object} [options]
+   * @param {number} [options.duration] - Seconds to stay on it. Without: it plays once
+   * @param {boolean} [options.untilReverted] - Stay on it until revertToSchedule()
+   * @param {string} [options.changeMode]
    */
   async changeLayout(layoutId, options) {
     log.info('Layout change requested via XMR:', layoutId);
     const id = parseInt(layoutId, 10);
     const duration = options?.duration || 0;
     const changeMode = options?.changeMode || 'replace';
-    this._layoutOverride = { layoutId: id, type: 'change', duration, changeMode };
+    const repeat = duration > 0 || options?.untilReverted === true;
+    this._layoutOverride = { layoutId: id, type: 'change', duration, changeMode, repeat };
     this.currentLayoutId = null; // Force re-render
     this._preparingLayoutId = id;
     this.emit(E.LAYOUT_PREPARE_REQUEST, id);
@@ -1648,11 +1666,12 @@ export class PlayerCore extends EventEmitter {
    */
   async revertToSchedule() {
     log.info('Reverting to scheduled content');
-    const wasOverlay = this._layoutOverride?.type === 'overlay';
+    const layout = this.currentLayoutId || this._preparingLayoutId;
+    const scheduled = this._layoutOverride?.type === 'overlay' || (layout && !this.isPushedLayout(layout));
     this._layoutOverride = null;
     clearTimeout(this._autoRevertTimer);
-    if (wasOverlay) {
-      // The layout underneath never stopped
+    if (scheduled) {
+      // The schedule goes on under an overlay, and before and after a pushed layout
       this.emit(E.REVERT_TO_SCHEDULE);
       return;
     }

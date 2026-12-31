@@ -60,7 +60,7 @@ export class PlayerCore {
   pendingLayouts: Map<number, string[]>;
   setPendingLayout(layoutId: number, requiredMediaIds: string[]): void;
   isLayoutOverridden(): boolean;
-  changeLayout(layoutId: number | string, options?: { duration?: number; changeMode?: string }): Promise<void>;
+  changeLayout(layoutId: number | string, options?: { duration?: number; untilReverted?: boolean; changeMode?: string }): Promise<void>;
   changeLayoutByCode(layoutCode: string): Promise<void>;
   overlayLayout(layoutId: number | string, options?: { duration?: number }): Promise<void>;
   revertToSchedule(): Promise<void>;

@@ -1133,6 +1133,7 @@ describe('PlayerCore', () => {
     });
 
     it('should clear currentLayoutId', async () => {
+      await core.changeLayout('100');
       core.setCurrentLayout(100);
       expect(core.getCurrentLayoutId()).toBe(100);
 
@@ -1885,11 +1886,41 @@ describe('PlayerCore', () => {
         core.on('layout-prepare-request', spy);
         core.on('no-layouts-scheduled', spy);
 
-        core._layoutOverride = { layoutId: 999, type: 'change' };
+        core.changeLayout('999');
+        core.setCurrentLayout(999);
+        spy.mockClear();
 
         core.advanceToNextLayout();
 
         expect(spy).not.toHaveBeenCalled();
+      });
+
+      it('should go on with the schedule at the end of a changed layout without duration', () => {
+        const spy = createSpy();
+        mockSchedule._defaultQueue = [{ layoutId: '100.xlf', duration: 60 }, { layoutId: '200.xlf', duration: 60 }];
+        mockSchedule._queuePosition = 1;
+        core.changeLayout('999');
+        core.setCurrentLayout(999);
+        core.on('layout-prepare-request', spy);
+
+        core.clearCurrentLayout();
+        core.advanceToNextLayout();
+
+        expect(spy.mock.calls).toEqual([[200]]);
+        expect(core.isLayoutOverridden()).toBe(false);
+      });
+
+      it('should play a changed layout again at its end when it has to stay', () => {
+        const spy = createSpy();
+        core.changeLayout('999', { untilReverted: true });
+        core.setCurrentLayout(999);
+        core.on('layout-prepare-request', spy);
+
+        core.clearCurrentLayout();
+        core.advanceToNextLayout();
+        core.advanceToNextLayout(); // it is being prepared
+
+        expect(spy.mock.calls).toEqual([[999]]);
       });
 
       it('should cycle through queue in order', () => {

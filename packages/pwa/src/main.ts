@@ -1598,7 +1598,7 @@ export class PwaPlayer {
    */
   private skipToLayout(layoutId: number) {
     log.info(`Skipping to layout ${layoutId} (timeline click)`);
-    this.core.changeLayout(layoutId);
+    this.core.changeLayout(layoutId, { untilReverted: true });
   }
 
   private parseBody(body: string | null): any {
@@ -2291,11 +2291,16 @@ export class PwaPlayer {
     // restarts timer and widget cycling.
     if (this.renderer.getCurrentLayoutId() === layoutId) {
       log.debug(`Layout ${layoutId} replay`);
-      this.core.clearPreparingLayout(layoutId);
-      if (await this.layoutRenewal.renew(layoutId)) return true;
-      // Renderer's same-layout replay path reuses existing DOM — XLF not re-parsed
-      await this.renderer.renderLayout('', layoutId);
-      return true;
+      try {
+        if (await this.layoutRenewal.renew(layoutId)) return true;
+        // Another layout took its place meanwhile
+        if (this.renderer.getCurrentLayoutId() !== layoutId) return false;
+        // Renderer's same-layout replay path reuses existing DOM — XLF not re-parsed
+        await this.renderer.renderLayout('', layoutId);
+        return true;
+      } finally {
+        this.core.clearPreparingLayout(layoutId); // not before: a collection would start another one
+      }
     }
 
     // Guard: prevent concurrent preparations of the same layout.
