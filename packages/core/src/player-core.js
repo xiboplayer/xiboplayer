@@ -200,7 +200,8 @@ export class PlayerCore extends EventEmitter {
     this._lastTimeline = null;
 
     // Layout override state (for changeLayout/overlayLayout via XMR → revertToSchedule)
-    this._layoutOverride = null; // { layoutId, type: 'change'|'overlay', repeat, waiting: not ready, the schedule goes on }
+    this._layoutOverride = null; // { layoutId, type: 'change'|'overlay', repeat, until, waiting: not ready, the schedule goes on }
+    this._pushedQueue = []; // pushed layouts that wait for their turn, like _layoutOverride
     this._autoRevertTimer = null;
     this._notReady = new Set(); // layouts found not ready since a layout last started
     this._notReadyTimer = null;
@@ -266,12 +267,43 @@ export class PlayerCore extends EventEmitter {
     clearTimeout(this._autoRevertTimer); // of an earlier override
     if (duration > 0) {
       this._autoRevertTimer = setTimeout(() => {
-        if (this._layoutOverride?.layoutId === id) {
-          log.info(`${label} duration expired (${duration}s), reverting to schedule`);
-          this.revertToSchedule();
-        }
+        if (this._layoutOverride?.layoutId !== id) return;
+        log.info(`${label} duration expired`);
+        const { type, waiting } = this._layoutOverride;
+        if (type === 'change' && !waiting && this._playNextPushed()) return;
+        this._endOverride();
       }, Math.min(duration * 1000, 2 ** 31 - 1)); // longest timer: 24.8 days
     }
+  }
+
+  /**
+   * This pushed layout takes its turn. Its time starts with the first one.
+   * @param {Object} pushed
+   * @param {boolean} waiting - It is not ready: the schedule goes on until it is
+   */
+  _playPushed(pushed, waiting = false) {
+    const { layoutId, duration } = pushed;
+    if (duration > 0) pushed.until ??= Date.now() + duration * 1000;
+    pushed.waiting = waiting;
+    this._layoutOverride = pushed;
+    this._scheduleAutoRevert(layoutId, duration > 0 ? (pushed.until - Date.now()) / 1000 : 0, 'Layout override');
+    if (waiting) return;
+
+    this.currentLayoutId = null; // Force re-render
+    this._preparingLayoutId = layoutId;
+    this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+  }
+
+  /**
+   * The first of the waiting pushed layouts that is ready takes its turn.
+   * @returns {boolean} false: there is none
+   */
+  _playNextPushed() {
+    this._pushedQueue = this._pushedQueue.filter(({ until }) => !until || until > Date.now());
+    const ready = this._pushedQueue.findIndex(({ layoutId }) => !this._notReady.has(layoutId));
+    if (ready < 0) return false;
+    this._playPushed(this._pushedQueue.splice(ready, 1)[0]);
+    return true;
   }
 
   // ── Offline Cache (IndexedDB) ──────────────────────────────────────
@@ -842,6 +874,9 @@ export class PlayerCore extends EventEmitter {
     }
 
     this.emit(E.REGISTER_COMPLETE, regResult);
+
+    // Asked for in the CMS. It asks again in each answer until it has the picture
+    if (Number(regResult.settings?.screenShotRequested) === 1) this.captureScreenshot();
   }
 
   /**
@@ -1169,14 +1204,24 @@ export class PlayerCore extends EventEmitter {
         return;
       }
       const { layoutId, repeat } = this._layoutOverride;
-      if (repeat) {
+      if (repeat && this._pushedQueue.length === 0) {
         log.info(`Pushed layout ${layoutId} ended, playing it again`);
         this._preparingLayoutId = layoutId;
         this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
         return;
       }
-      log.info(`Pushed layout ${layoutId} ended, going on with the schedule`);
+      log.info(`Pushed layout ${layoutId} ended, going on with the ${this._pushedQueue.length > 0 ? 'next one' : 'schedule'}`);
+      if (repeat) this._pushedQueue.push(this._layoutOverride);
       this._layoutOverride = null;
+    }
+    if (this._pushedQueue.length > 0 && this._layoutOverride?.type !== 'overlay') {
+      if (this._layoutOverride) { // was not ready: keeps its place, behind those found not ready before it
+        const place = this._pushedQueue.findIndex(({ layoutId }) => !this._notReady.has(layoutId));
+        this._pushedQueue.splice(place < 0 ? this._pushedQueue.length : place, 0, this._layoutOverride);
+        this._layoutOverride = null;
+      }
+      if (this._playNextPushed()) return;
+      if (this._pushedQueue.length > 0) this._playPushed(this._pushedQueue.shift(), true);
     }
 
     const next = this._nextLayoutToTry();
@@ -1603,7 +1648,8 @@ export class PlayerCore extends EventEmitter {
    * @param {Object} [options]
    * @param {number} [options.duration] - Seconds to stay on it. Without: it plays once
    * @param {boolean} [options.untilReverted] - Stay on it until revertToSchedule()
-   * @param {string} [options.changeMode]
+   * @param {string} [options.changeMode] - `replace` (default) drops the layouts pushed before.
+   *   `queue` waits until the pushed layout that plays has ended. Those with time left take turns
    */
   async changeLayout(layoutId, options) {
     log.info('Layout change requested via XMR:', layoutId);
@@ -1611,11 +1657,19 @@ export class PlayerCore extends EventEmitter {
     const duration = options?.duration || 0;
     const changeMode = options?.changeMode || 'replace';
     const repeat = duration > 0 || options?.untilReverted === true;
-    this._layoutOverride = { layoutId: id, type: 'change', duration, changeMode, repeat };
-    this.currentLayoutId = null; // Force re-render
-    this._preparingLayoutId = id;
-    this.emit(E.LAYOUT_PREPARE_REQUEST, id);
-    this._scheduleAutoRevert(id, duration, 'Layout override');
+    const pushed = { layoutId: id, type: 'change', duration, changeMode, repeat };
+    const active = this._layoutOverride?.type === 'change' ? this._layoutOverride : null;
+    if (changeMode === 'queue') {
+      if (active ? !active.waiting : this._pushedQueue.length > 0) {
+        log.info(`Layout ${id} waits for its turn`);
+        this._pushedQueue.push(pushed);
+        return;
+      }
+      if (active) this._pushedQueue.unshift(active); // its files are not here
+    } else {
+      this._pushedQueue = [];
+    }
+    this._playPushed(pushed);
   }
 
   /**
@@ -1657,7 +1711,7 @@ export class PlayerCore extends EventEmitter {
   overlayPlayed(layoutId) {
     const override = this._layoutOverride;
     if (override?.type === 'overlay' && override.layoutId === layoutId && !override.duration) {
-      this.revertToSchedule();
+      this._endOverride();
     }
   }
 
@@ -1665,6 +1719,12 @@ export class PlayerCore extends EventEmitter {
    * Revert to scheduled content after changeLayout/overlayLayout override
    */
   async revertToSchedule() {
+    this._pushedQueue = [];
+    this._endOverride();
+  }
+
+  /** The layout or overlay pushed last ends. Those that wait for their turn stay */
+  _endOverride() {
     log.info('Reverting to scheduled content');
     const layout = this.currentLayoutId || this._preparingLayoutId;
     const scheduled = this._layoutOverride?.type === 'overlay' || (layout && !this.isPushedLayout(layout));

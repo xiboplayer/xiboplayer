@@ -772,6 +772,33 @@ describe('PlayerCore', () => {
 
       expect(spy).toHaveBeenCalledTimes(1);
     });
+
+    it('should take one for each registration answer that asks for it', async () => {
+      const spy = createSpy();
+      core.on('screenshot-request', spy);
+      const register = async (settings) => {
+        mockXmds.registerDisplay.mockResolvedValue({ displayName: 'Test', settings });
+        await core.collect();
+        return spy.mock.calls.length;
+      };
+
+      expect(await register({ screenShotRequested: '0' })).toBe(0);
+      expect(await register({ screenShotRequested: '1' })).toBe(1);
+      expect(await register({ screenShotRequested: '0' })).toBe(1); // the CMS has the picture
+      expect(await register({})).toBe(1);
+      expect(await register({ screenShotRequested: 1 })).toBe(2);
+    });
+
+    it('should take none when the CMS refuses the display', async () => {
+      const spy = createSpy();
+      core.on('screenshot-request', spy);
+      mockXmds.registerDisplay.mockResolvedValue({ code: 'WAITING', settings: null });
+
+      await core.collect().catch(() => {});
+
+      expect(mockXmds.registerDisplay).toHaveBeenCalled();
+      expect(spy).not.toHaveBeenCalled();
+    });
   });
 
   describe('Change Layout', () => {
