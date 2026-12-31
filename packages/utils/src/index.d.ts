@@ -3,6 +3,7 @@
 export const VERSION: string;
 export let PLAYER_API: string;
 export function withoutTrailingSlashes(url: string): string;
+export function withPlainCmsUrl<T>(settings: T): T;
 
 export interface Logger {
   debug(...args: any[]): void;

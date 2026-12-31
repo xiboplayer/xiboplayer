@@ -19,7 +19,7 @@ import express from 'express';
 import cors from 'cors';
 
 const execPromise = promisify(exec);
-import { chunkPieces, createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig } from '@xiboplayer/utils';
+import { chunkPieces, createLogger, registerLogSink, PLAYER_API, setPlayerApi, computeCmsId, extractPwaConfig, withPlainCmsUrl } from '@xiboplayer/utils';
 import { isNamedCmsFile } from './cms-files.js';
 import { readNewCmsAddress } from './cms-transfer.js';
 import { ContentStore } from './content-store.js';
@@ -253,6 +253,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
       cmsId: computeCmsId(stored.config.cmsUrl),
     };
   }
+  pwaConfig = withPlainCmsUrl(pwaConfig);
 
   // Override Player API base path if configured (before registering routes)
   if (pwaConfig?.playerApiBase) {
@@ -301,7 +302,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
   // ─── POST /config — write config.json and update in-memory config ────
   app.post('/config', (req, res) => {
     logConfig.info('POST /config received:', Object.keys(req.body || {}).join(', '));
-    const updates = {};
+    let updates = {};
     const ignored = [];
     for (const [key, value] of Object.entries(req.body || {})) {
       if (PLAYER_CONFIG_KEYS.includes(key)) updates[key] = value;
@@ -309,6 +310,7 @@ export function createProxyApp({ pwaPath, appVersion = '0.0.0', pwaConfig, confi
     }
     if (ignored.length > 0) logConfig.warn('POST /config ignored keys:', ignored.join(', '));
 
+    updates = withPlainCmsUrl(updates);
     const { cmsUrl } = updates;
     const onDisk = configFilePath ? loadConfigFile(configFilePath).config : null;
     if (!cmsUrl) {

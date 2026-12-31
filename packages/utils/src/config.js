@@ -15,6 +15,7 @@
 import { generateRsaKeyPair, isValidPemKey } from '@xiboplayer/crypto';
 import { openIDB } from './idb.js';
 import { createLogger } from './logger.js';
+import { withoutTrailingSlashes, withPlainCmsUrl } from './url.js';
 
 const log = createLogger('Config');
 
@@ -91,7 +92,7 @@ function loadFromEnv() {
 
   // Return env config if any value is set
   const hasEnvValues = Object.values(envConfig).some(v => v !== '');
-  return hasEnvValues ? envConfig : null;
+  return hasEnvValues ? withPlainCmsUrl(envConfig) : null;
 }
 
 export class Config {
@@ -156,7 +157,7 @@ export class Config {
     }
 
     // Merge global + CMS-scoped
-    const config = { ...global, ...cmsConfig };
+    const config = withPlainCmsUrl({ ...global, ...cmsConfig });
 
     // Validate and generate missing keys
     return this._validateConfig(config);
@@ -294,12 +295,8 @@ export class Config {
       global = JSON.parse(localStorage.getItem(GLOBAL_KEY) || '{}');
     } catch (_) {}
 
-    this.data = { ...global, ...cmsConfig };
-
-    // Ensure cmsUrl is set (in case the profile was pre-existing without it)
-    if (!this.data.cmsUrl) {
-      this.data.cmsUrl = cmsUrl;
-    }
+    // The profile may be older than its cmsUrl
+    this.data = withPlainCmsUrl({ ...global, ...cmsConfig, cmsUrl: cmsConfig.cmsUrl || cmsUrl });
 
     return { cmsId: newCmsId, isNew };
   }
@@ -470,7 +467,7 @@ export class Config {
   }
 
   get cmsUrl() { return this.data.cmsUrl; }
-  set cmsUrl(val) { this.data.cmsUrl = val; this.save(); }
+  set cmsUrl(val) { this.data.cmsUrl = withoutTrailingSlashes(val || ''); this.save(); }
 
   get cmsKey() { return this.data.cmsKey; }
   set cmsKey(val) { this.data.cmsKey = val; this.save(); }

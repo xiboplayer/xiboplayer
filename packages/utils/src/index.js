@@ -11,7 +11,7 @@ export { config, SHELL_ONLY_KEYS, extractPwaConfig, computeCmsId, warnPlatformMi
 export { fetchWithRetry } from './fetch-retry.js';
 export { openIDB, queryByIndex, deleteByIds, countByIndex, trimOldest } from './idb.js';
 export { CmsApiClient, CmsApiError } from './cms-api.js';
-export { withoutTrailingSlashes } from './url.js';
+export { withoutTrailingSlashes, withPlainCmsUrl } from './url.js';
 export { chunkPieces } from './chunks.js';
 
 /**

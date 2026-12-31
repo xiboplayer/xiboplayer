@@ -12,3 +12,16 @@ export function withoutTrailingSlashes(url) {
   while (end > 0 && url[end - 1] === '/') end--;
   return url.slice(0, end);
 }
+
+/**
+ * Settings whose CMS address has no slash at its end: paths are added to it.
+ * @template {{ cmsUrl?: string }} T
+ * @param {T} settings
+ * @returns {T} the same object when there is nothing to change
+ */
+export function withPlainCmsUrl(settings) {
+  const cmsUrl = settings?.cmsUrl;
+  return typeof cmsUrl === 'string' && cmsUrl.endsWith('/')
+    ? { ...settings, cmsUrl: withoutTrailingSlashes(cmsUrl) }
+    : settings;
+}
