@@ -28,6 +28,7 @@ import { SetupOverlay, isDisplayRejected } from './setup-overlay.js';
 import { PlayerNotice } from './player-notice.js';
 import { refreshWidgetHtml, stampWidgetHtml } from './widget-refresh.js';
 import { LayoutRenewal } from './layout-renewal.js';
+import { WidgetFiles, isModuleFile } from './widget-files.js';
 import { VideoRecovery, type VideoError } from './video-recovery.js';
 
 declare const __APP_VERSION__: string;
@@ -38,6 +39,8 @@ const log = createLogger('PWA');
 // ContentStore key prefix — mirrors PLAYER_API without leading slash
 const STORE_PREFIX = PLAYER_API.slice(1);
 const mediaStoreKey = (storedAs: string) => `${STORE_PREFIX}/media/file/${storedAs}`;
+/** Store key = URL path without leading / and query params */
+const storeKeyOf = (f: any) => (f.path || '').split('?')[0].replace(/^\/+/, '') || `${f.type || 'media'}/${f.id}`;
 
 // Dynamic base path — same build serves /player/pwa/, /player/pwa-xmds/, /player/pwa-xlr/
 const PLAYER_BASE = new URL('./', window.location.href).pathname.replace(/\/$/, '');
@@ -142,9 +145,13 @@ export class PwaPlayer {
       return blob ? blob.text() : null;
     },
     isChanged: (layoutId, xlf) => this.renderer.isLayoutChanged(layoutId, xlf),
-    isReady: async (xlf) => {
-      const { allMedia } = this.getMediaIds(xlf);
-      if (await this.checkAllMediaCached(allMedia)) return true;
+    isReady: async (xlf, layoutId) => {
+      const doc = new DOMParser().parseFromString(xlf, 'text/xml');
+      const { allMedia } = this.getMediaIds(doc);
+      if (await this.checkAllMediaCached(allMedia)) {
+        await this.fetchWidgetHtml(doc, layoutId);
+        return (await this.missingWidgetFiles(doc, layoutId)).length === 0;
+      }
       downloadManager.prioritizeLayoutFiles(allMedia.map(String));
       return false;
     },
@@ -154,6 +161,18 @@ export class PwaPlayer {
     },
     immediately: () => this.displaySettings?.getSetting('expireModifiedLayouts') === true,
   });
+  /** Style sheets, scripts, fonts and pictures of the widgets */
+  private readonly widgetFiles = new WidgetFiles({
+    isStored: (file) => {
+      const [folder, ...rest] = storeKeyOf(file).split('/');
+      return store.has(folder, rest.join('/')).catch(() => true); // as for media
+    },
+    onFailed: (name) => {
+      this.core.notifyMediaReady(name, 'media'); // the layouts that wait for it decide again
+      this.layoutRenewal.check();
+    },
+  });
+  private _heldLayouts = new Set<number>(); // Waited for files of their widgets since the last start of a layout
   /** Videos that stop with an error */
   private readonly videoRecovery = new VideoRecovery({
     missingChunks: async (file) => {
@@ -1266,6 +1285,7 @@ export class PwaPlayer {
     this.core.on(E.DOWNLOAD_REQUEST, async (groupedFiles: any) => {
       // Download orchestration runs in main thread — no SW messaging
       this.downloadOverlay?.startUpdating();
+      this.widgetFiles.expect(groupedFiles.files);
       try {
         // Push current JWT token to proxy for cache-through CMS requests
         const token = this.xmds?.getToken?.() || null;
@@ -1280,6 +1300,7 @@ export class PwaPlayer {
         log.info('Download enqueue complete');
       } catch (error) {
         log.error('Download request failed:', error);
+        this.widgetFiles.expect([]); // nothing may wait for files that nobody downloads
         this.core.retryDownloads();
         this.updateStatus('Download failed: ' + error, 'error');
       }
@@ -1772,6 +1793,7 @@ export class PwaPlayer {
       // Dependencies, widgets, datasets — track by storeKey
       this._cachedMediaKeys.add(fileId);
       this.dataConnectors.fileReady(fileId);
+      if (fileType === 'static') this.core.notifyMediaReady(fileId, 'media');
     }
 
     // Debounced duration probe and check for a new version of the layout that
@@ -1814,9 +1836,6 @@ export class PwaPlayer {
     const { layoutOrder, files, layoutDependants } = data;
     // Use DownloadManager facade methods (not direct queue access)
 
-    /** Store key = URL path without leading / and query params */
-    const storeKeyFrom = (f: any) => (f.path || '').split('?')[0].replace(/^\/+/, '') || `${f.type || 'media'}/${f.id}`;
-
     // Build lookup maps from flat CMS file list
     const xlfFiles = new Map();
     const resources: any[] = [];
@@ -1825,7 +1844,7 @@ export class PwaPlayer {
     for (const f of files) {
       if (f.type === 'layout') {
         xlfFiles.set(parseInt(f.id), f);
-      } else if (f.type === 'static') {
+      } else if (f.type === 'static' || isModuleFile(f)) {
         resources.push(f);
       } else {
         const key = `${f.type}:${f.id}`;
@@ -1877,7 +1896,7 @@ export class PwaPlayer {
     const enqueueFile = async (builder: any, file: any): Promise<boolean> => {
       if (!file.path || file.path === 'null' || file.path === 'undefined') return false;
 
-      const storeKey = storeKeyFrom(file);
+      const storeKey = storeKeyOf(file);
 
       // Check if already stored on disk
       const stored = await store.downloadState(storeKey, { md5: file.md5, chunkSize: this._chunkConfig.chunkSize });
@@ -1910,12 +1929,14 @@ export class PwaPlayer {
           }).catch((e: any) => log.warn('mark-complete failed:', storeKey, e.message));
         }
 
+        this.widgetFiles.arrived(file);
         this.notifyFileCached(String(file.id), file.type);
         downloadManager.removeCompleted(dmKey);
       }).catch((err: any) => {
         log.error('Download failed:', file.id, err);
         this.core.retryDownloads();
         downloadManager.removeCompleted(dmKey);
+        this.widgetFiles.failed(file, err);
       });
       return true;
     };
@@ -1926,7 +1947,7 @@ export class PwaPlayer {
     const resourceTasks = await resourceBuilder.build();
     if (resourceTasks.length > 0) {
       resourceTasks.push(BARRIER);
-      downloadManager.enqueueOrderedTasks(resourceTasks);
+      downloadManager.enqueueOrderedTasks(resourceTasks, true);
     }
 
     // ── Step 3: For each layout in play order, merge XLF + dependants ──
@@ -2035,6 +2056,7 @@ export class PwaPlayer {
       log.info('Layout started:', layoutId);
       this.updateStatus(`Playing layout ${layoutId}`);
 
+      this._heldLayouts.clear();
       this.core.setCurrentLayout(layoutId);
       this.layoutStatus.layoutStarted(layoutId);
 
@@ -2276,6 +2298,7 @@ export class PwaPlayer {
 
         // Fetch widget HTML before preloading (same as prepareLayout)
         await this.fetchWidgetHtml(doc, nextLayoutId);
+        if ((await this.missingWidgetFiles(doc, nextLayoutId)).length > 0) return;
 
         // Preload the layout into the renderer's pool
         const success = await this.renderer.preloadLayout(xlfXml, nextLayoutId);
@@ -2335,6 +2358,12 @@ export class PwaPlayer {
       return null;
     }
     await this.fetchWidgetHtml(xlfDoc, layoutId);
+    const widgetFiles = await this.missingWidgetFiles(xlfDoc, layoutId);
+    if (widgetFiles.length > 0) {
+      this._pendingOverlays.add(layoutId);
+      this.core.setPendingLayout(layoutId, widgetFiles);
+      return null;
+    }
     return xlfXml;
   }
 
@@ -2437,6 +2466,17 @@ export class PwaPlayer {
       // Fetch widget HTML (skip if already preloaded — was fetched during preload)
       if (!this.renderer.hasPreloadedLayout(layoutId, xlfXml)) {
         await this.fetchWidgetHtml(xlfDoc, layoutId);
+
+        // With nothing else to show, it does not wait for a file that failed
+        const patient = this.renderer.isLayoutPlaying() || !this._heldLayouts.has(layoutId);
+        const widgetFiles = await this.missingWidgetFiles(xlfDoc, layoutId, patient);
+        if (widgetFiles.length > 0) {
+          this._heldLayouts.add(layoutId);
+          this.updateStatus(`Preparing layout ${layoutId}...`);
+          this.core.setPendingLayout(layoutId, widgetFiles);
+          ready = false;
+          return false;
+        }
       }
 
       // Preload layout into pool (hidden). Caller decides when to show.
@@ -2604,6 +2644,23 @@ export class PwaPlayer {
       await Promise.all(fetchPromises);
       log.debug('All widget HTML fetched');
     }
+  }
+
+  /**
+   * Files that the widgets of a layout need and that are still being downloaded
+   * @param doc - XLF with the HTML of the widgets
+   * @param patient - Wait also for those whose download failed
+   */
+  private async missingWidgetFiles(doc: Document, layoutId: number, patient = true): Promise<string[]> {
+    const listed = scheduleManager.getDependantsMap().get(layoutId) ?? scheduleManager.schedule?.dependants ?? [];
+    const pages = [...doc.querySelectorAll('media[render="html"]')]
+      .map(media => media.querySelector('raw')?.textContent ?? '');
+    const missing = await this.widgetFiles.missing(listed, pages, patient);
+    if (missing.length > 0) {
+      downloadManager.prioritizeLayoutFiles(missing);
+      log.info(`Layout ${layoutId} waits for files of its widgets: ${missing.join(', ')}`);
+    }
+    return missing;
   }
 
   /**

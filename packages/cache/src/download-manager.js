@@ -717,19 +717,13 @@ export class DownloadQueue {
    * playback order with barriers separating critical chunks from bulk.
    *
    * @param {Array<DownloadTask|Symbol>} items - Tasks and BARRIERs in order
+   * @param {boolean} [first] - Before all that is queued already, which does not wait for them
    */
-  enqueueOrderedTasks(items) {
-    let taskCount = 0;
-    let barrierCount = 0;
-    for (const item of items) {
-      if (item === BARRIER) {
-        this.queue.push(BARRIER);
-        barrierCount++;
-      } else {
-        this.queue.push(item);
-        taskCount++;
-      }
-    }
+  enqueueOrderedTasks(items, first = false) {
+    if (first && this.queue.length > 0) items = items.filter(item => item !== BARRIER);
+    const barrierCount = items.filter(item => item === BARRIER).length;
+    const taskCount = items.length - barrierCount;
+    this.queue = first ? [...items, ...this.queue] : [...this.queue, ...items];
 
     log.info(`[DownloadQueue] Ordered queue: ${taskCount} tasks, ${barrierCount} barriers (${this.queue.length} pending, ${this.running} active)`);
     this.processQueue();
@@ -1037,8 +1031,8 @@ export class DownloadManager {
     return new LayoutTaskBuilder(this.queue);
   }
 
-  enqueueOrderedTasks(tasks) {
-    this.queue.enqueueOrderedTasks(tasks);
+  enqueueOrderedTasks(tasks, first = false) {
+    this.queue.enqueueOrderedTasks(tasks, first);
   }
 
   removeCompleted(key) {
