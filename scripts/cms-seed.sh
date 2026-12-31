@@ -108,11 +108,20 @@ if [ -z "$TOKEN" ]; then
     -d "{\"name\":\"$CLIENT_NAME\",\"authCode\":0,\"clientCredentials\":1,\"isConfidential\":1,\"scope_all\":1}" \
     > /dev/null || true
 
+  # The key a player registers with: random in every new CMS, and only the
+  # admin session may read it.
+  CMS_KEY=$(curl -sf -b "$COOKIE_JAR" "$CMS_URL/json/admin" \
+    | jq -r '.settings.SERVER_KEY.value // empty' || true)
+  if [ -z "$CMS_KEY" ]; then
+    echo "[seed] WARNING: could not read the CMS key; no player can register."
+  fi
+
   # Hand the generated credentials to the steps that follow.
   if [ -n "${GITHUB_ENV:-}" ]; then
     {
       echo "SEEDED_CLIENT_ID=$CLIENT_ID"
       echo "SEEDED_CLIENT_SECRET=$CLIENT_SECRET"
+      echo "CMS_KEY=$CMS_KEY"
     } >> "$GITHUB_ENV"
     echo "[seed] Exported the generated credentials to GITHUB_ENV"
   fi
@@ -127,6 +136,24 @@ if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
   echo "[seed] WARNING: Could not obtain OAuth token. Integration tests may fail."
   exit 0
 fi
+
+# A new CMS makes its library folders and its default layout in the first run of
+# the daily maintenance (task 1, started by cron within a minute). Until then it
+# answers players with "Unable to copy asset".
+echo "[seed] Waiting for the first maintenance of the CMS..."
+for i in $(seq 1 60); do
+  # 4 = success
+  if curl -sf "$CMS_URL/api/task/1" -H "Authorization: Bearer $TOKEN" \
+    | jq -e '(.data // .) | .lastRunStatus == 4' > /dev/null 2>&1; then
+    echo "[seed] Maintenance is done"
+    break
+  fi
+  if [ "$i" -eq 60 ]; then
+    echo "[seed] ERROR: the maintenance of the CMS did not run within 3 minutes"
+    exit 1
+  fi
+  sleep 3
+done
 
 echo "[seed] Authenticated. Creating test data..."
 
