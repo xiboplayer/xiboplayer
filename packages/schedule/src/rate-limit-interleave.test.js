@@ -37,19 +37,19 @@ describe('maxPlaysPerHour + default-layout interleave', () => {
   });
 
   // Build three rate-limited layouts + a default layout.
-  // All windows are wide-open (2026-01-01 → 2027-01-01) and unconditional.
+  // All windows are wide-open (2026-01-01 → 2099-01-01) and unconditional.
   const makeSchedule = ({ withDefault = true } = {}) => ({
     default: withDefault ? '0' : null,
     layouts: [
       { id: '100', file: '100', priority: 5, scheduleid: '1',
         maxPlaysPerHour: 2, isGeoAware: false, geoLocation: '',
-        criteria: [], fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00' },
+        criteria: [], fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00' },
       { id: '200', file: '200', priority: 5, scheduleid: '2',
         maxPlaysPerHour: 2, isGeoAware: false, geoLocation: '',
-        criteria: [], fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00' },
+        criteria: [], fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00' },
       { id: '300', file: '300', priority: 5, scheduleid: '3',
         maxPlaysPerHour: 2, isGeoAware: false, geoLocation: '',
-        criteria: [], fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00' }
+        criteria: [], fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00' }
     ],
     campaigns: []
   });

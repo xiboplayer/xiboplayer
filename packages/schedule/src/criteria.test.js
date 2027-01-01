@@ -196,12 +196,12 @@ describe('Geo-fencing', () => {
         default: '0',
         layouts: [
           {
-            id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+            id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
             priority: 5, scheduleid: '1', maxPlaysPerHour: 0,
             isGeoAware: true, geoLocation: '41.3851,2.1734,1000', criteria: []
           },
           {
-            id: '200', file: '200', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+            id: '200', file: '200', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
             priority: 5, scheduleid: '2', maxPlaysPerHour: 0,
             isGeoAware: true, geoLocation: '40.4168,-3.7038,500', criteria: [] // Madrid
           }
@@ -234,13 +234,13 @@ describe('Geo-fencing', () => {
         default: '0',
         layouts: [
           {
-            id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+            id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
             priority: 5, scheduleid: '1', maxPlaysPerHour: 0,
             isGeoAware: false, geoLocation: '',
             criteria: [{ metric: 'dayOfWeek', condition: 'equals', type: 'string', value: 'Monday' }]
           },
           {
-            id: '200', file: '200', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+            id: '200', file: '200', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
             priority: 5, scheduleid: '2', maxPlaysPerHour: 0,
             isGeoAware: false, geoLocation: '',
             criteria: [{ metric: 'dayOfWeek', condition: 'equals', type: 'string', value: 'Tuesday' }]
@@ -276,12 +276,12 @@ describe('Sync Event Metadata', () => {
       default: '0',
       layouts: [
         {
-          id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+          id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
           priority: 5, scheduleid: '1', maxPlaysPerHour: 0,
           isGeoAware: false, geoLocation: '', syncEvent: true, shareOfVoice: 0, criteria: []
         },
         {
-          id: '200', file: '200', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+          id: '200', file: '200', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
           priority: 5, scheduleid: '2', maxPlaysPerHour: 0,
           isGeoAware: false, geoLocation: '', syncEvent: false, shareOfVoice: 0, criteria: []
         }
@@ -317,7 +317,7 @@ describe('Sync Event Metadata', () => {
       default: '0',
       layouts: [
         {
-          id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+          id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
           priority: 5, scheduleid: '1', maxPlaysPerHour: 0,
           isGeoAware: false, geoLocation: '', syncEvent: false, shareOfVoice: 0, criteria: []
         }
@@ -347,7 +347,7 @@ describe('Sync Event Metadata', () => {
       default: '0',
       layouts: [
         {
-          id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2027-01-01 00:00:00',
+          id: '100', file: '100', fromdt: '2026-01-01 00:00:00', todt: '2099-01-01 00:00:00',
           priority: 5, scheduleid: '1', maxPlaysPerHour: 0,
           isGeoAware: false, geoLocation: '', syncEvent: true, shareOfVoice: 30, criteria: []
         }

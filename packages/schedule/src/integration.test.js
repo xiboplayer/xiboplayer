@@ -27,7 +27,7 @@ describe('Schedule + Interrupt Integration', () => {
       shareOfVoice: l.shareOfVoice || 0,
       priority: l.priority || 0,
       fromdt: l.fromdt || '2026-01-01 00:00:00',
-      todt: l.todt || '2027-01-01 00:00:00',
+      todt: l.todt || '2099-01-01 00:00:00',
       maxPlaysPerHour: l.maxPlaysPerHour || 0
     }))
   });
@@ -144,7 +144,7 @@ describe('Schedule + Interrupt Integration', () => {
             id: 1,
             priority: 10,
             fromdt: '2026-01-01 00:00:00',
-            todt: '2027-01-01 00:00:00',
+            todt: '2099-01-01 00:00:00',
             layouts: [
               { file: 10, duration: 60, shareOfVoice: 10 },
               { file: 20, duration: 60, shareOfVoice: 0 }
@@ -172,7 +172,7 @@ describe('Schedule + Interrupt Integration', () => {
             id: 1,
             priority: 10,
             fromdt: '2026-01-01 00:00:00',
-            todt: '2027-01-01 00:00:00',
+            todt: '2099-01-01 00:00:00',
             layouts: [
               { file: 10, duration: 60, shareOfVoice: 0 } // Normal in campaign
             ]
@@ -186,7 +186,7 @@ describe('Schedule + Interrupt Integration', () => {
             shareOfVoice: 10, // Interrupt standalone
             priority: 10,
             fromdt: '2026-01-01 00:00:00',
-            todt: '2027-01-01 00:00:00'
+            todt: '2099-01-01 00:00:00'
           }
         ]
       });
