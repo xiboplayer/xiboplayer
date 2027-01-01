@@ -1144,9 +1144,9 @@ export class CmsApiClient {
     await this.ensureToken();
     const url = `${this.baseUrl}/api/playlist/order/${playlistId}`;
     const urlParams = new URLSearchParams();
-    for (const id of widgetIds) {
-      urlParams.append('widgets[]', String(id));
-    }
+    widgetIds.forEach((id, index) => {
+      urlParams.append(`widgets[${id}]`, String(index + 1));
+    });
     const response = await fetch(url, {
       method: 'POST',
       headers: {

@@ -1237,7 +1237,7 @@ describe('CmsApiClient', () => {
       expect(opts.method).toBe('DELETE');
     });
 
-    it('reorderPlaylist() should POST widgets[] array params', async () => {
+    it('reorderPlaylist() should POST the place of each widget', async () => {
       mockFetch.mockResolvedValue({ ok: true, status: 200, headers: new Headers({}) });
 
       await api.reorderPlaylist(10, [3, 1, 2]);
@@ -1245,7 +1245,8 @@ describe('CmsApiClient', () => {
       const [url, opts] = mockFetch.mock.calls[0];
       expect(url).toContain('/playlist/order/10');
       expect(opts.method).toBe('POST');
-      expect(opts.body.getAll('widgets[]')).toEqual(['3', '1', '2']);
+      // The CMS reads widgets[<widgetId>]=<place>; it accepts a plain list and changes nothing
+      expect(Object.fromEntries(opts.body)).toEqual({ 'widgets[3]': '1', 'widgets[1]': '2', 'widgets[2]': '3' });
     });
 
     it('reorderPlaylist() should throw on error', async () => {
