@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="google" content="notranslate">
   <title>xiboplayer Setup</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -31,6 +33,19 @@
     .logo {
       text-align: center;
       margin-bottom: 32px;
+    }
+
+    .logo img {
+      display: block;
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 4px;
+    }
+
+    /* Keep the whole card visible on a 1280x720 screen */
+    @media (max-height: 750px) {
+      .logo { margin-bottom: 16px; }
+      .logo img { width: 48px; height: 48px; }
     }
 
     .logo-text {
@@ -291,6 +306,7 @@
 <body>
   <div class="container">
     <div class="logo">
+      <img src="/icon-192.png" alt="">
       <div class="logo-text"><span>xibo</span>player</div>
       <div class="logo-sub">Open source digital signage</div>
     </div>

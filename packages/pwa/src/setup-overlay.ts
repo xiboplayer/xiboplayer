@@ -27,6 +27,7 @@ export const CARD_STYLE = `
 `;
 export const LOGO_HTML = `
   <div style="text-align: center; margin-bottom: 32px;">
+    <img src="./icon-192.png" alt="" style="display: block; width: 64px; height: 64px; margin: 0 auto 4px;">
     <div style="font-size: 36px; font-weight: 700; color: #fff; letter-spacing: -0.5px;">
       <span style="color: #0097D8;">xibo</span>player
     </div>
