@@ -1329,11 +1329,13 @@ export class PlayerCore extends EventEmitter {
    * Go back to the previous layout in the schedule queue (wraps around).
    * Called by platform layer in response to manual navigation (keyboard/remote).
    * Skips sync-manager logic — manual navigation is local only.
+   * @returns {boolean} false when there is no other layout to go back to; true also when a
+   *   layout override has to stay
    */
   advanceToPreviousLayout() {
     if (this._layoutOverride && this._layoutOverride.type !== 'overlay') {
       log.info('Layout override active, not going back');
-      return;
+      return true;
     }
 
     const { queue } = this.schedule.getScheduleQueue(
@@ -1342,22 +1344,23 @@ export class PlayerCore extends EventEmitter {
     );
     if (queue.length <= 1) {
       log.info('Single or empty queue, nothing to go back to');
-      return;
+      return false;
     }
 
     // Go back 2 positions (current was already popped, so -2 from current pos)
     const entry = this.schedule.rewindQueue(2, this._layoutDurations, this._queueOptions);
-    if (!entry) return;
+    if (!entry) return false;
 
     const layoutId = parseLayoutFile(entry.layoutId);
 
     if (layoutId === this.currentLayoutId) {
       log.info('Previous layout is same as current, nothing to go back to');
-      return;
+      return false;
     }
 
     log.info(`Going back to layout ${layoutId}`);
     this.emit(E.LAYOUT_PREPARE_REQUEST, layoutId);
+    return true;
   }
 
   /**

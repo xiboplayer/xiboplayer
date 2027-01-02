@@ -1864,6 +1864,38 @@ describe('PlayerCore', () => {
       });
     });
 
+    describe('advanceToPreviousLayout', () => {
+      const queue = (...ids) => ids.map((id) => ({ layoutId: `${id}.xlf`, duration: 60 }));
+
+      it('goes back and says so', () => {
+        const spy = createSpy();
+        core.on('layout-prepare-request', spy);
+        mockSchedule._defaultQueue = queue(100, 200, 300);
+        mockSchedule._queuePosition = 2;
+        core.currentLayoutId = 200;
+
+        expect(core.advanceToPreviousLayout()).toBe(true);
+        expect(spy).toHaveBeenCalledWith(100);
+      });
+
+      it('says that there is no other layout', () => {
+        const spy = createSpy();
+        core.on('layout-prepare-request', spy);
+        core.currentLayoutId = 100;
+        mockSchedule._defaultQueue = queue(100);
+        expect(core.advanceToPreviousLayout()).toBe(false);
+        mockSchedule._defaultQueue = queue(100, 100);
+        expect(core.advanceToPreviousLayout()).toBe(false);
+        expect(spy).not.toHaveBeenCalled();
+      });
+
+      it('leaves a layout override alone', () => {
+        core._layoutOverride = { layoutId: 5, type: 'change' };
+        mockSchedule._defaultQueue = queue(100);
+        expect(core.advanceToPreviousLayout()).toBe(true);
+      });
+    });
+
     describe('advanceToNextLayout', () => {
       it('should pop from queue and emit layout-prepare-request', () => {
         const spy = createSpy();

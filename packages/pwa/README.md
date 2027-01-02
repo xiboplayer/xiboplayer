@@ -33,8 +33,8 @@ All keyboard shortcuts and mouse hover are **disabled by default** for secure ki
 | `T` | `debugOverlays` | Toggle timeline overlay (click-to-skip supported) |
 | `S` | `setupKey` | Toggle CMS setup screen |
 | `V` | `videoControls` | Toggle native `<video>` controls |
-| `→` / `PageDown` | `playbackControl` | Skip to next layout |
-| `←` / `PageUp` | `playbackControl` | Skip to previous layout |
+| `→` / `PageDown` | `playbackControl` | Next item of the layout; after the last one, next layout |
+| `←` / `PageUp` | `playbackControl` | Previous item of the layout; from the first one, previous layout (or the last item, when there is no other layout) |
 | `Space` | `playbackControl` | Pause / resume playback |
 | `R` | `playbackControl` | Revert to scheduled layout |
 | Media keys | `playbackControl` | Next/prev/pause/play (MediaSession API) |

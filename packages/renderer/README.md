@@ -262,6 +262,7 @@ new RendererLite(config, container, options?)
 | `navigateToWidget(widgetId)` | void | Jump to specific widget |
 | `nextWidget(regionId?)` | void | Advance to next widget |
 | `previousWidget(regionId?)` | void | Go back to previous widget |
+| `stepItem(direction, wrap?)` | boolean | One item forward (`1`) or back (`-1`) when the layout has one list; `false` when it did not move |
 | `pause()` | void | Pause media and widget cycling |
 | `resume()` | void | Resume playback |
 | `cleanup()` | void | Stop all, clear pool, revoke blob URLs |

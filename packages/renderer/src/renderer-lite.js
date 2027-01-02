@@ -327,6 +327,7 @@ export class RendererLite {
     this._deferredTimerLayoutId = null; // Set when timer is deferred for dynamic layouts
     this._deferredTimerFallback = null; // Safety timeout: starts layout timer if metadata never arrives
     this._timerWait = null; // Set while the layout timer waits for the first widgets
+    this._step = null; // The last step by hand in this round, see stepItem()
     this._paused = false;
     this._layoutTimerStartedAt = null;  // Date.now() when layout timer started
     this._layoutTimerDurationMs = null; // Total layout duration in ms
@@ -1007,6 +1008,7 @@ export class RendererLite {
    */
   updateLayoutDuration() {
     if (!this.currentLayout) return;
+    if (this._step) this._adjustTurn(this._step.region);
 
     // Calculate maximum region duration
     let maxRegionDuration = 0;
@@ -1047,27 +1049,14 @@ export class RendererLite {
             this._deferredTimerFallback = null;
           }
           const elapsed = Date.now() - (this._layoutTimerStartedAt || Date.now());
-          const remainingMs = Math.max(1000, maxRegionDuration * 1000 - elapsed);
+          const remainingMs = Math.max(1000, this._layoutTimeLeft(elapsed));
           this._deferredTimerLayoutId = null;
           this._layoutTimerDurationMs = remainingMs;
-          this.layoutTimer = setTimeout(() => {
-            this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout.duration}s)`);
-            this._endLayoutTime();
-          }, remainingMs);
+          this._setLayoutTimer(remainingMs);
           this.log.info(`All video durations resolved — deferred timer started: ${(remainingMs / 1000).toFixed(1)}s remaining (waited ${(elapsed / 1000).toFixed(1)}s for metadata)`);
         }
       } else if (this.layoutTimer) {
-        // Reset layout timer with REMAINING time — not full duration.
-        clearTimeout(this.layoutTimer);
-
-        const elapsed = Date.now() - (this._layoutTimerStartedAt || Date.now());
-        const remainingMs = Math.max(1000, this.currentLayout.duration * 1000 - elapsed);
-        this.layoutTimer = setTimeout(() => {
-          this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout.duration}s)`);
-          this._endLayoutTime();
-        }, remainingMs);
-
-        this.log.info(`Layout timer adjusted to ${(remainingMs / 1000).toFixed(1)}s remaining (elapsed ${(elapsed / 1000).toFixed(1)}s of ${this.currentLayout.duration}s)`);
+        this._adjustLayoutTimer();
       } else {
         this.log.info(`Layout duration updated to ${maxRegionDuration}s (timer not yet started, will use new value)`);
       }
@@ -1076,8 +1065,50 @@ export class RendererLite {
       // duration estimate (e.g. 45s for 60s default).  With the real duration
       // (e.g. 375s), the preload should fire much later so that schedule
       // cooldowns (maxPlaysPerHour) have time to expire.
-      this._scheduleNextLayoutPreload(this.currentLayout);
+      this._scheduleNextLayoutPreload(this.currentLayout, this._step ? this._layoutTimePlayed() : 0);
     }
+  }
+
+  /** Set the running layout timer again, to the time that is left and not to the full duration */
+  _adjustLayoutTimer() {
+    const remainingMs = Math.max(1000, this._layoutTimeLeft(Date.now() - this._layoutTimerStartedAt));
+    this._setLayoutTimer(remainingMs);
+    this.log.info(`Layout timer adjusted to ${(remainingMs / 1000).toFixed(1)}s remaining (of ${this.currentLayout.duration}s)`);
+  }
+
+  /** End the time of the playing layout after so many ms */
+  _setLayoutTimer(ms) {
+    clearTimeout(this.layoutTimer);
+    this.layoutTimer = setTimeout(() => {
+      this.log.info(`Layout ${this.currentLayoutId} duration expired (${this.currentLayout?.duration}s)`);
+      this._endLayoutTime();
+    }, ms);
+  }
+
+  /**
+   * How long the layout still plays, in ms. After a step by hand the clock says nothing about the
+   * list any more: when the list gives the layout its length, what is left are its items from the
+   * chosen one on. When another region or the CMS makes the layout longer than its list, the clock
+   * goes on, but the chosen item always gets its whole turn.
+   * @param {number} elapsed - ms since the layout started
+   */
+  _layoutTimeLeft(elapsed) {
+    const byClock = this.currentLayout.duration * 1000 - elapsed;
+    if (!this._step) return byClock;
+
+    const { region, index, at } = this._step;
+    const sum = (widgets) => widgets.reduce((total, { duration }) => total + Math.max(duration, 0), 0);
+    const sinceStep = performance.now() - at;
+    const turn = this._turnDuration(region, region.widgets[index]) - sinceStep;
+    if (sum(region.widgets) < this.currentLayout.duration) return Math.max(byClock, turn);
+    const next = region.widgets.filter((_, i) => i > index && (region.fitting?.has(i) ?? true));
+    return turn + sum(next) * 1000;
+  }
+
+  /** How much of its time the layout has behind it, in ms; the items that were stepped over count as played */
+  _layoutTimePlayed() {
+    const elapsed = this.layoutTimer ? Date.now() - this._layoutTimerStartedAt : 0;
+    return Math.max(0, this.currentLayout.duration * 1000 - this._layoutTimeLeft(elapsed));
   }
 
   // ── SMIL State Track B ──────────────────────────────────────────────
@@ -1611,14 +1642,7 @@ export class RendererLite {
         this.log.info(`Drawer region ${regionId} revealed`);
       }
 
-      if (region.timer) {
-        clearTimeout(region.timer);
-        region.timer = null;
-      }
-
-      this.stopWidget(regionId, region.currentIndex);
-      region.currentIndex = widgetIndex;
-      region.isEmpty = false;
+      this._leaveItemFor(regionId, widgetIndex);
       this.renderWidget(regionId, widgetIndex);
 
       if (region.widgets.length > 1) {
@@ -1653,6 +1677,72 @@ export class RendererLite {
       return;
     }
     this.log.warn(`Target widget ${targetWidgetId} not found in any region`);
+  }
+
+  /** End the turn of the item that a region shows now; the given one is the next to be shown */
+  _leaveItemFor(regionId, widgetIndex) {
+    const region = this.regions.get(regionId);
+    clearTimeout(region.timer);
+    region.timer = null;
+    region.turn = null;
+    this.stopWidget(regionId, region.currentIndex);
+    region.currentIndex = widgetIndex;
+    region.isEmpty = false;
+  }
+
+  /**
+   * Go one item forward or back in the playing layout, for the keys of a viewer. It only acts when
+   * exactly one region has more than one item that may play now; drawers and canvas regions do not
+   * count. The time of the layout follows: it ends after the last item of the list, unless another
+   * region plays longer.
+   *
+   * A paused player stays paused: the new item is shown and stands still, the time of the layout
+   * runs on as in every pause, and resume() plays the item from its start, for its whole turn.
+   *
+   * @param {1|-1} direction - 1 for the next item, -1 for the one before
+   * @param {boolean} [wrap=false] - Go past the end of the list to its other end
+   * @returns {boolean} false when it did not move: then the caller has to change the layout
+   */
+  stepItem(direction, wrap = false) {
+    if (!this.isLayoutPlaying()) return false;
+
+    const lists = [...this.regions].filter(([, region]) => {
+      if (region.isDrawer || region.isCanvas || region.widgets.length <= 1) return false;
+      this._updateFitting(region);
+      return (region.fitting?.size ?? region.widgets.length) > 1;
+    });
+    if (lists.length !== 1) return false;
+
+    const [[regionId, region]] = lists;
+    const from = region.currentIndex;
+    const index = this._fittingIndex(region, from + direction, direction);
+    if (index === from || (!wrap && (index - from) * direction < 0)) return false;
+
+    this.log.info(`stepItem → index ${index} (widget ${region.widgets[index].id})`);
+    this._leaveItemFor(regionId, index);
+    if (this._paused) {
+      // The video or audio of the item starts when it is shown
+      this.renderWidget(regionId, index).then(() => {
+        if (this._paused) this._forEachMedia(el => el.pause(), new Map([[regionId, region]]));
+      });
+    } else {
+      this.startRegion(regionId);
+    }
+    this._followStep(region);
+    return true;
+  }
+
+  /** The list of the layout goes on from its current item: fit the time of the layout to that */
+  _followStep(region) {
+    this._step = { region, index: region.currentIndex, at: performance.now(), isPaused: this._paused };
+    if (this._timerWait) {
+      // The first item was not ready yet, and now it is not needed any more
+      this._timerWait = null;
+      this._startOrDeferLayoutTimer(this.currentLayoutId, this.currentLayout);
+    } else if (this.layoutTimer) {
+      this._adjustLayoutTimer();
+    }
+    this._scheduleNextLayoutPreload(this.currentLayout, this._layoutTimePlayed());
   }
 
   /**
@@ -2128,6 +2218,7 @@ export class RendererLite {
     el.currentTime = 0;
     const playAfterSeek = () => {
       el.removeEventListener('seeked', playAfterSeek);
+      if (this._paused && [...this.regions.values()].some(({ element }) => element?.contains(el))) return; // Until resume()
       el.play().catch(() => {});
     };
     el.addEventListener('seeked', playAfterSeek);
@@ -2248,6 +2339,11 @@ export class RendererLite {
    */
   async startLayoutTimerWhenReady(layoutId, layout) {
     this._timerWait = null; // an earlier wait may no longer start its timer
+    this._step = null;
+    if (this._paused) { // All regions of the new layout play
+      this._paused = false;
+      this.emit('resumed');
+    }
     this._regionsStartedAt = performance.now();
     if (!layout || layout.duration <= 0) return;
 
@@ -2282,6 +2378,11 @@ export class RendererLite {
       return;
     }
 
+    this._startOrDeferLayoutTimer(layoutId, layout);
+  }
+
+  /** Start the layout timer, or wait for the real length of its videos first */
+  _startOrDeferLayoutTimer(layoutId, layout) {
     // Dynamic layouts (useDuration=0 videos): defer timer until video metadata
     // provides real durations. Safety timeout ensures corrupt/missing videos
     // don't freeze the display forever.
@@ -2348,15 +2449,12 @@ export class RendererLite {
       clearTimeout(this._deferredTimerFallback);
       this._deferredTimerFallback = null;
     }
-    const layoutDurationMs = layout.duration * 1000;
-    this.log.info(`Layout ${layoutId} will end after ${layout.duration}s`);
+    const layoutDurationMs = this._step ? Math.max(1000, this._layoutTimeLeft(0)) : layout.duration * 1000;
+    this.log.info(`Layout ${layoutId} will end after ${layoutDurationMs / 1000}s`);
 
     this._layoutTimerStartedAt = Date.now();
     this._layoutTimerDurationMs = layoutDurationMs;
-    this.layoutTimer = setTimeout(() => {
-      this.log.info(`Layout ${layoutId} duration expired (${layout.duration}s)`);
-      this._endLayoutTime();
-    }, layoutDurationMs);
+    this._setLayoutTimer(layoutDurationMs);
   }
 
   /**
@@ -2794,12 +2892,26 @@ export class RendererLite {
 
       const duration = this._turnDuration(region, widget);
       this.log.info(`Region ${regionId} widget ${widget.id} (${widget.type}) playing for ${widget.duration}s (useDuration=${widget.useDuration}, index ${widgetIndex}/${region.widgets.length})`);
-      region.timer = setTimeout(() => {
+      const end = () => {
+        region.turn = null;
         this._handleWidgetCycleEnd(widget, region, regionId, widgetIndex, showFn, hideFn, onCycleComplete, playNext);
-      }, duration);
+      };
+      region.turn = { widget, duration, end, at: performance.now() };
+      region.timer = setTimeout(end, duration);
     };
 
     playNext();
+  }
+
+  /** The real length of the item on the screen may have come after its turn began: end the turn by it */
+  _adjustTurn(region) {
+    const { turn } = region;
+    if (!region.timer || !turn) return;
+    const duration = this._turnDuration(region, turn.widget);
+    if (duration === turn.duration) return;
+    turn.duration = duration;
+    clearTimeout(region.timer);
+    region.timer = setTimeout(turn.end, Math.max(0, duration - (performance.now() - turn.at)));
   }
 
   /**
@@ -2922,7 +3034,7 @@ export class RendererLite {
   _isTimeOver(region) {
     if (this.regions.get(region.config?.id) !== region) return false; // An overlay has its own time
     const played = performance.now() - this._regionsStartedAt;
-    return !!this.layoutTimer && played >= this.currentLayout.duration * 1000 - 100;
+    return !!this.layoutTimer && this._layoutTimeLeft(played) <= 100;
   }
 
   // ── Items with conditions (day parts, data and time windows) ─────
@@ -3876,8 +3988,9 @@ export class RendererLite {
    * Emits 'request-next-layout-preload' so the platform layer can peek at the
    * schedule and call preloadLayout() with the next layout's XLF.
    * @param {Object} layout - Current layout object with .duration
+   * @param {number} [played=0] - ms of that duration that are over already
    */
-  _scheduleNextLayoutPreload(layout) {
+  _scheduleNextLayoutPreload(layout, played = 0) {
     if (this.preloadTimer) {
       clearTimeout(this.preloadTimer);
       this.preloadTimer = null;
@@ -3888,8 +4001,8 @@ export class RendererLite {
     }
 
     const duration = layout.duration || 60; // seconds
-    const preloadDelay = duration * 1000 * 0.75; // 75% through
-    const retryDelay = duration * 1000 * 0.90;   // 90% retry
+    const preloadDelay = Math.max(0, duration * 1000 * 0.75 - played); // 75% through
+    const retryDelay = Math.max(0, duration * 1000 * 0.90 - played);   // 90% retry
 
     this.log.info(`Scheduling next layout preload in ${(preloadDelay / 1000).toFixed(1)}s (75% of ${duration}s)`);
 
@@ -4722,6 +4835,7 @@ export class RendererLite {
   _clearLayoutTimers() {
     this._dropReplay();
     this._timerWait = null;
+    this._step = null;
     if (this.layoutTimer) {
       clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
@@ -5093,7 +5207,8 @@ export class RendererLite {
 
   /**
    * Resume playback: resume media and widget cycling.
-   * Layout timer was never paused — no need to restore it.
+   * Layout timer was never paused — no need to restore it. Only after stepItem()
+   * in the pause it counts again from the chosen item, which plays from its start.
    */
   resume() {
     if (!this._paused) return;
@@ -5105,6 +5220,7 @@ export class RendererLite {
     for (const regionId of regions.keys()) {
       this.startRegion(regionId);
     }
+    if (this._step?.isPaused && this.isLayoutPlaying()) this._followStep(this._step.region);
 
     this.emit('resumed');
     this.log.info('Playback resumed');
