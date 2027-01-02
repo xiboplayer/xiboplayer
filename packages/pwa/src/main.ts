@@ -19,6 +19,7 @@ import { DataConnectorScripts } from './data-connectors.js';
 import { DownloadOverlay, getDefaultOverlayConfig } from './download-overlay.js';
 import { isLocalServer, startHeartbeat } from './heartbeat.js';
 import { LayoutStatus } from './layout-status.js';
+import { goBack, goForward } from './item-keys.js';
 import { MousePointer } from './mouse-pointer.js';
 import { applyPlayerArea } from './player-area.js';
 import { limitScreenshot } from './screenshot-size.js';
@@ -1580,15 +1581,15 @@ export class PwaPlayer {
         case 'ArrowRight':
         case 'PageDown':
           if (!playbackControl) break;
-          log.info('[Remote] Next layout (keyboard)');
-          this.core.advanceToNextLayout();
+          log.info('[Remote] Next (keyboard)');
+          goForward(this.renderer, this.core);
           e.preventDefault();
           break;
         case 'ArrowLeft':
         case 'PageUp':
           if (!playbackControl) break;
-          log.info('[Remote] Previous layout (keyboard)');
-          this.core.advanceToPreviousLayout();
+          log.info('[Remote] Previous (keyboard)');
+          goBack(this.renderer, this.core);
           e.preventDefault();
           break;
         case ' ':
@@ -1624,12 +1625,12 @@ export class PwaPlayer {
     // MediaSession API for multimedia keys (only fires when media is active)
     if (playbackControl && 'mediaSession' in navigator) {
       navigator.mediaSession.setActionHandler('nexttrack', () => {
-        log.info('[Remote] Next layout (MediaSession)');
-        this.core.advanceToNextLayout();
+        log.info('[Remote] Next (MediaSession)');
+        goForward(this.renderer, this.core);
       });
       navigator.mediaSession.setActionHandler('previoustrack', () => {
-        log.info('[Remote] Previous layout (MediaSession)');
-        this.core.advanceToPreviousLayout();
+        log.info('[Remote] Previous (MediaSession)');
+        goBack(this.renderer, this.core);
       });
       navigator.mediaSession.setActionHandler('pause', () => {
         log.info('[Remote] Pause (MediaSession)');

@@ -48,7 +48,8 @@ export class PlayerCore {
   getNextLayout(): { layoutId: number; layoutFile: string } | null;
   peekNextLayout(): { layoutId: number; layoutFile: string } | null;
   advanceToNextLayout(): void;
-  advanceToPreviousLayout(): void;
+  /** false when there is no other layout to go back to */
+  advanceToPreviousLayout(): boolean;
   setCurrentLayout(layoutId: number): void;
   clearCurrentLayout(): void;
   clearPreparingLayout(layoutId: number): void;

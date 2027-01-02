@@ -78,6 +78,8 @@ export class RendererLite {
   navigateToWidget(targetWidgetId: string): void;
   nextWidget(regionId?: string): void;
   previousWidget(regionId?: string): void;
+  /** One item forward or back in the only list of the layout; false when the caller has to change the layout */
+  stepItem(direction: 1 | -1, wrap?: boolean): boolean;
 
   resumeRegionMedia(regionId: string): void;
   /** Load a video that failed again and go on from there (seconds), if it is still shown */

@@ -257,7 +257,7 @@ new PlayerCore({
 | `collectOffline()` | `void` | Use cached schedule |
 | `getNextLayout()` | `object \| null` | Get next layout from queue, skip blacklisted |
 | `advanceToNextLayout()` | `void` | Pop next layout, emit layout-prepare-request |
-| `advanceToPreviousLayout()` | `void` | Go back in schedule |
+| `advanceToPreviousLayout()` | `boolean` | Go back in schedule; `false` when there is no other layout |
 | `setCurrentLayout(layoutId)` | `void` | Mark layout as currently playing |
 | `getCurrentLayoutId()` | `number \| null` | Get currently playing layout ID |
 | `changeLayout(layoutId, opts)` | `Promise<void>` | XMR: change layout for `duration` seconds, for one play without it, or until a revert with `untilReverted` |
