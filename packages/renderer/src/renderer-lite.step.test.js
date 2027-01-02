@@ -8,9 +8,9 @@ import { RendererLite } from './renderer-lite.js';
 
 const SECOND = 1000;
 
-const item = (id, { type = 'image', seconds = 10, part, useDuration = 1 } = {}) => `
-  <media id="${id}" type="${type}" duration="${seconds}" fileId="1" useDuration="${useDuration}">
-    <options><uri>${id}.${type === 'video' ? 'mp4' : 'png'}</uri>${part ? `<xpDayPart>${part}</xpDayPart>` : ''}</options>
+const item = (id, { type = 'image', seconds = 10, part, useDuration = 1, attrs = '', sound } = {}) => `
+  <media id="${id}" type="${type}" duration="${seconds}" fileId="1" useDuration="${useDuration}" ${attrs}>
+    <options><uri>${id}.${type === 'video' ? 'mp4' : 'png'}</uri>${part ? `<xpDayPart>${part}</xpDayPart>` : ''}</options>${sound ? `<audio><uri>${sound}</uri></audio>` : ''}
   </media>`;
 const region = (id, items, tag = 'region', attrs = '') =>
   `<${tag} id="${id}" width="100" height="100" top="0" left="0" ${attrs}>${items.join('')}</${tag}>`;
@@ -143,6 +143,24 @@ describe('RendererLite — stepItem', () => {
       expect(ended).toBe(1);
       expect(await step(-1)).toBe(false);
     });
+
+    it('returns false while the layout is still being built', async () => {
+      const create = renderer.createWidgetElement.bind(renderer);
+      vi.spyOn(renderer, 'createWidgetElement').mockImplementation(async (widget, ...rest) => {
+        if (widget.id === 'c') await new Promise((resolve) => { setTimeout(resolve, 5 * SECOND); });
+        return create(widget, ...rest);
+      });
+      for (const id of [1, 2]) { // The second one comes after a layout that played
+        started = [];
+        const built = renderer.renderLayout(`<layout width="1920" height="1080" duration="30">${ABC}</layout>`, id);
+        await wait(1);
+        expect(await step(1)).toBe(false);
+        await wait(4);
+        await built;
+        await wait(29);
+        expect(started).toEqual(['a', 'b', 'c']);
+      }
+    });
   });
 
   describe('the time of the layout', () => {
@@ -193,6 +211,46 @@ describe('RendererLite — stepItem', () => {
       expect(renderer.layoutTimer).toBeNull();
       await step(1);
       expect(await secondsLeft()).toBe(20);
+    });
+
+    it('still waits for another region that plays longer and is not ready', async () => {
+      let ready;
+      const waited = [];
+      renderer.waitForWidgetReady.mockImplementation((_, { id }) => {
+        waited.push(id);
+        return id === 'long' ? new Promise((resolve) => { ready = resolve; }) : Promise.resolve();
+      });
+      await play(region('main', [item('a'), item('b')]) + region('other', [item('long', { type: 'video', seconds: 60 })]), 60);
+      await step(1);
+      expect(waited).toContain('b');
+      await wait(4);
+      expect(renderer.layoutTimer).toBeNull();
+      ready();
+      await wait(0);
+      expect(await secondsLeft()).toBe(60);
+    });
+
+    it('ends after the last item that plays when the list has an expired one', async () => {
+      await play(region('main', [item('a'), item('b'), item('x', { attrs: 'toDt="2026-01-01 00:00:00"' })]), 0);
+      await step(1);
+      expect(await secondsLeft()).toBe(10);
+      expect(started).toEqual(['a', 'b']);
+    });
+
+    it('ends after the last item when a sub-playlist plays one of its items', async () => {
+      const sub = 'parentWidgetId="9" cyclePlayback="1"';
+      await play(region('main', [item('a'), item('b'), item('s1', { attrs: sub }), item('s2', { attrs: sub })]), 0);
+      await step(1);
+      await step(1);
+      expect(await secondsLeft()).toBe(10);
+      expect(started).toEqual(['a', 'b', 's1']);
+    });
+
+    it('goes on for a region that plays longer than the list without its expired item', async () => {
+      await play(region('main', [item('a'), item('b'), item('x', { attrs: 'toDt="2026-01-01 00:00:00"' })])
+        + region('other', [item('o', { seconds: 25 })]), 0);
+      await step(1);
+      expect(await secondsLeft()).toBeGreaterThanOrEqual(25);
     });
 
     it('asks for the next layout at three quarters of the time', async () => {
@@ -263,7 +321,31 @@ describe('RendererLite — stepItem', () => {
     });
   });
 
+  it('gives a video its time when its length comes late and another region plays longer', async () => {
+    await play(region('main', [item('a'), item('v', { type: 'video', seconds: 10, useDuration: 0 })])
+      + region('long', [item('l', { seconds: 60 })]), 60);
+    await wait(55);
+    await step(-1);
+    await step(1);
+    await wait(1);
+    await learnLength('v', 30);
+    expect(await secondsLeft()).toBe(29);
+    expect(started.at(-1)).toBe('v');
+  });
+
   describe('while paused', () => {
+    it('does not start the sound of the item, until the pause ends', async () => {
+      await play(region('main', [item('a'), item('b', { sound: 's.mp3' }), item('c')]));
+      renderer.pause();
+      await step(1);
+      expect(shown()).toBe('b');
+      expect(playing.size).toBe(0);
+      expect(container.querySelector('audio')).toBeNull();
+      renderer.resume();
+      await wait(0);
+      expect(playing.size).toBe(1);
+    });
+
     it('shows the item, stays paused and plays it in full after the pause', async () => {
       await play(ABC);
       renderer.pause();

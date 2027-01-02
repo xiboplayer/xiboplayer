@@ -328,6 +328,7 @@ export class RendererLite {
     this._deferredTimerFallback = null; // Safety timeout: starts layout timer if metadata never arrives
     this._timerWait = null; // Set while the layout timer waits for the first widgets
     this._step = null; // The last step by hand in this round, see stepItem()
+    this._regionsStartedAt = null; // performance.now() when the regions of the layout began, null before
     this._paused = false;
     this._layoutTimerStartedAt = null;  // Date.now() when layout timer started
     this._layoutTimerDurationMs = null; // Total layout duration in ms
@@ -1066,6 +1067,9 @@ export class RendererLite {
       // (e.g. 375s), the preload should fire much later so that schedule
       // cooldowns (maxPlaysPerHour) have time to expire.
       this._scheduleNextLayoutPreload(this.currentLayout, this._step ? this._layoutTimePlayed() : 0);
+    } else if (this._step && this.layoutTimer) {
+      // The layout is as long as before, but the chosen item may need more time
+      this._adjustLayoutTimer();
     }
   }
 
@@ -1097,12 +1101,27 @@ export class RendererLite {
     if (!this._step) return byClock;
 
     const { region, index, at } = this._step;
-    const sum = (widgets) => widgets.reduce((total, { duration }) => total + Math.max(duration, 0), 0);
     const sinceStep = performance.now() - at;
     const turn = this._turnDuration(region, region.widgets[index]) - sinceStep;
-    if (sum(region.widgets) < this.currentLayout.duration) return Math.max(byClock, turn);
+    if (!this._isLongestList(region)) return Math.max(byClock, turn);
     const next = region.widgets.filter((_, i) => i > index && (region.fitting?.has(i) ?? true));
-    return turn + sum(next) * 1000;
+    return turn + this._sumDurations(next) * 1000;
+  }
+
+  /** The time that items take one after the other, in seconds */
+  _sumDurations(widgets) {
+    return widgets.reduce((total, { duration }) => total + Math.max(duration, 0), 0);
+  }
+
+  /**
+   * Whether the list of a region gives the layout its length. The layout counts all items of the
+   * list, also those that do not play in this round: expired ones, or the rest of a sub-playlist.
+   */
+  _isLongestList(region) {
+    if (this._sumDurations(region.config.widgets) < this.currentLayout.duration) return false;
+    const played = this._sumDurations(region.widgets);
+    return ![...this.regions.values()].some((other) => other !== region && !other.isDrawer
+      && !other.isCanvas && this._sumDurations(other.widgets) > played);
   }
 
   /** How much of its time the layout has behind it, in ms; the items that were stepped over count as played */
@@ -1704,7 +1723,8 @@ export class RendererLite {
    * @returns {boolean} false when it did not move: then the caller has to change the layout
    */
   stepItem(direction, wrap = false) {
-    if (!this.isLayoutPlaying()) return false;
+    // While the layout is still being built its regions do not play yet
+    if (!this.isLayoutPlaying() || this._regionsStartedAt === null) return false;
 
     const lists = [...this.regions].filter(([, region]) => {
       if (region.isDrawer || region.isCanvas || region.widgets.length <= 1) return false;
@@ -1721,9 +1741,11 @@ export class RendererLite {
     this.log.info(`stepItem → index ${index} (widget ${region.widgets[index].id})`);
     this._leaveItemFor(regionId, index);
     if (this._paused) {
-      // The video or audio of the item starts when it is shown
+      // The video or audio of the item and its attached sounds start when it is shown
       this.renderWidget(regionId, index).then(() => {
-        if (this._paused) this._forEachMedia(el => el.pause(), new Map([[regionId, region]]));
+        if (!this._paused) return;
+        this._forEachMedia(el => el.pause(), new Map([[regionId, region]]));
+        this._stopAudioOverlays(region.widgets[index].id); // resume() starts them again
       });
     } else {
       this.startRegion(regionId);
@@ -1736,9 +1758,11 @@ export class RendererLite {
   _followStep(region) {
     this._step = { region, index: region.currentIndex, at: performance.now(), isPaused: this._paused };
     if (this._timerWait) {
-      // The first item was not ready yet, and now it is not needed any more
+      // The item that was left does not have to get ready any more. The list plays already: when
+      // it gives the layout its length the time starts now, else when all regions are ready.
       this._timerWait = null;
-      this._startOrDeferLayoutTimer(this.currentLayoutId, this.currentLayout);
+      if (this._isLongestList(region)) this._startOrDeferLayoutTimer(this.currentLayoutId, this.currentLayout);
+      else this._startLayoutTimerAfterWait(this.currentLayoutId, this.currentLayout);
     } else if (this.layoutTimer) {
       this._adjustLayoutTimer();
     }
@@ -2346,7 +2370,11 @@ export class RendererLite {
     }
     this._regionsStartedAt = performance.now();
     if (!layout || layout.duration <= 0) return;
+    await this._startLayoutTimerAfterWait(layoutId, layout);
+  }
 
+  /** Wait for the current item of each region, then start the layout timer */
+  async _startLayoutTimerAfterWait(layoutId, layout) {
     // Collect readiness promises for each region's first (current) widget
     const readyPromises = [];
     for (const [regionId, region] of this.regions) {
@@ -4836,6 +4864,7 @@ export class RendererLite {
     this._dropReplay();
     this._timerWait = null;
     this._step = null;
+    this._regionsStartedAt = null;
     if (this.layoutTimer) {
       clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
